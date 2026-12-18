@@ -125,6 +125,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
   </div>
   <div id="topr">
     <button id="btnBack">← Trocar local</button>
+    <button id="btnCenter">⌖ Centralizar</button>
     <div class="card" id="compass">
       <svg viewBox="-20 -20 40 40"><circle r="18" fill="none" stroke="#475569"/><text y="-9" font-size="7" fill="#94a3b8" text-anchor="middle">N</text><g id="arrow"><path d="M0 -10 L5 8 L0 4 L-5 8 Z" fill="#38bdf8"/></g></svg>
       <div>Vento de <b id="cardinal">N</b><br><span class="small" id="windTxt"></span></div>
@@ -138,7 +139,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
       <button id="btnPlay" class="primary">⏸ Pausar</button>
       <button id="btnReset">Zerar água</button>
     </div>
-    <div class="small" style="margin-top:8px">Arraste com o botão esquerdo para mover a área · botão direito (ou 2 dedos) para girar · roda para zoom · setas do teclado também movem.</div>
+    <div class="small" style="margin-top:8px">Celular: 1 dedo gira · 2 dedos: pinça para zoom e deslizar para mover · botão ⌖ volta ao centro. Mouse: esquerdo move · direito gira · roda dá zoom.</div>
     <div class="small" id="info" style="margin-top:4px"></div>
   </div>
 </div>
@@ -627,10 +628,10 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, 1, 1, 100000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.maxPolarAngle = Math.PI * 0.49; controls.enableDamping = true;
-// estilo mapa: botão esquerdo arrasta (move a área), direito gira, roda dá zoom; no celular 1 dedo move, 2 dedos zoom/giram
+// mouse: botão esquerdo arrasta (move a área), direito gira, roda dá zoom
 controls.screenSpacePanning = false; controls.panSpeed = 1.2;
 controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
-controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }; // celular: 1 dedo gira 360°, 2 dedos = pinça (zoom) e deslizar (mover)
 controls.listenToKeyEvents(window); controls.keyPanSpeed = 40;
 const hemi = new THREE.HemisphereLight(0xe6eefc, 0x6b6a60, 1.5); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff3e0, 1.3); sun.position.set(-300, 600, 250); sun.castShadow = true; scene.add(sun); scene.add(sun.target);
@@ -822,6 +823,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   const sc2 = sun.shadow.camera; sc2.left = sc2.bottom = -R * 1.15; sc2.right = sc2.top = R * 1.15; sc2.near = 1; sc2.far = R * 5; sc2.updateProjectionMatrix();
   sun.shadow.mapSize.set(MOBILE ? 1024 : 2048, MOBILE ? 1024 : 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = Math.max(0.3, R * 0.002);
   const d = R * 1.5;
+  S.camPos = new THREE.Vector3(d * 0.2, zr * 2 + R * 0.9, d * 1.1); S.camTarget = new THREE.Vector3(0, zr * 0.3, 0);
   camera.far = R * 40; controls.minDistance = 5; controls.maxDistance = R * 8; camera.updateProjectionMatrix();
   camera.position.set(d * 0.2, zr * 2 + R * 0.9, d * 1.1); controls.target.set(0, zr * 0.3, 0); controls.update();
   $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
@@ -1068,6 +1070,7 @@ $('showRoads').onchange = (e) => { P.roadsOv = e.target.checked; applyView(); };
 $('showBld').onchange = (e) => { P.bld = e.target.checked; if (P.bld) buildBuildingMesh(); applyView(); };
 $('btnPlay').onclick = () => { P.playing = !P.playing; $('btnPlay').textContent = P.playing ? '⏸ Pausar' : '▶ Continuar'; };
 $('btnReset').onclick = () => { if (S) { S.sim.reset(); S.simT = 0; S.acc = 0; } };
+$('btnCenter').onclick = () => { if (!S) return; camera.position.copy(S.camPos); controls.target.copy(S.camTarget); controls.update(); };
 $('toggle').onclick = () => $('panel').classList.toggle('hidden');
 if (MOBILE) $('panel').classList.add('hidden'); // no celular os controles começam recolhidos
 
