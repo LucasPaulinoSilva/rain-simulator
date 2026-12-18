@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,3 +30,9 @@ jobs:
         with:
           name: simulador-chuva-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publicar o APK em Releases (download direto)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk SimuladorChuva.apk
+          gh release create "apk-${{ github.run_number }}" SimuladorChuva.apk --title "APK ${{ github.run_number }}" --notes "APK de teste do Simulador de Chuva. Baixe o arquivo SimuladorChuva.apk e instale no Android."
