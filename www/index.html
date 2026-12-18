@@ -203,8 +203,8 @@ class Sim {
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const k = j * N + i, x = -R + i * dx, y = -R + j * dx;
       this.inside[k] = (x * x + y * y <= R * R) ? 1 : 0;
-      this.block[k] = (this.inside[k] && this.frac[k] >= 0.5) ? 1 : 0;
-      this.surf[k] = z[k] + (this.frac[k] >= 0.5 ? bH[k] : 0);
+      this.block[k] = (this.inside[k] && this.frac[k] >= 0.3) ? 1 : 0;
+      this.surf[k] = z[k] + (this.frac[k] >= 0.3 ? bH[k] : 0);
       const i0 = Math.max(i - 1, 0), i1 = Math.min(i + 1, N - 1), j0 = Math.max(j - 1, 0), j1 = Math.min(j + 1, N - 1);
       const gx = (z[j * N + i1] - z[j * N + i0]) / ((i1 - i0) * dx);
       const gy = (z[j1 * N + i] - z[j0 * N + i]) / ((j1 - j0) * dx);
@@ -283,6 +283,7 @@ class Sim {
         if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
         const q = jj * N + ii;
         if (block[q]) continue;
+        if (nb[m][2] > 1 && (block[j * N + i + nb[m][0]] || block[(j + nb[m][1]) * N + i])) continue; // não "corta quina" entre casas
         const gr = (h - (z[q] + w[q])) / (nb[m][2] * dx);
         if (gr > 0) { g[m] = gr; sum += gr; if (gr > smax) smax = gr; }
       }
@@ -568,10 +569,15 @@ async function fetchOSM(lat0, lng0, R) {
   const { mLat, mLng } = metersPerDeg(lat0);
   const s = lat0 - R * 1.05 / mLat, n = lat0 + R * 1.05 / mLat, w = lng0 - R * 1.05 / mLng, e = lng0 + R * 1.05 / mLng;
   const bb = `${s},${w},${n},${e}`;
-  const q = `[out:json][timeout:40];(way["building"](${bb});relation["building"](${bb});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|track)(_link)?$"](${bb});way["waterway"~"^(river|stream|canal|drain|ditch)$"](${bb});way["natural"~"^(water|wood|scrub|grassland|heath)$"](${bb});relation["natural"="water"](${bb});way["leisure"~"^(park|garden|pitch|playground|recreation_ground|golf_course)$"](${bb});way["landuse"~"^(grass|forest|meadow|recreation_ground|cemetery|village_green|orchard|vineyard|farmland|allotments)$"](${bb}););out geom;`;
-  const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+  const q = `[out:json][timeout:30][maxsize:268435456];(way["building"](${bb});relation["building"](${bb});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|track)(_link)?$"](${bb});way["waterway"~"^(river|stream|canal|drain|ditch)$"](${bb});way["natural"~"^(water|wood|scrub|grassland|heath)$"](${bb});relation["natural"="water"](${bb});way["leisure"~"^(park|garden|pitch|playground|recreation_ground|golf_course)$"](${bb});way["landuse"~"^(grass|forest|meadow|recreation_ground|cemetery|village_green|orchard|vineyard|farmland|allotments)$"](${bb}););out geom;`;
+  const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.openstreetmap.fr/api/interpreter'];
+  const ckey = 'osm1:' + lat0.toFixed(4) + ',' + lng0.toFixed(4) + ',' + Math.round(R);
+  try { const c = localStorage.getItem(ckey); if (c) return JSON.parse(c); } catch (e) {}
   let lastErr;
-  for (const h of hosts) {
+  const tries = []; for (let rd = 0; rd < 3; rd++) for (const h of hosts) tries.push([h, rd]);
+  let prevRd = 0;
+  for (const [h, rd] of tries) {
+    if (rd !== prevRd) { prevRd = rd; await new Promise((r) => setTimeout(r, 2500 * rd)); }
     try {
       const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 50000);
       const r = await fetch(h, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
@@ -613,7 +619,9 @@ async function fetchOSM(lat0, lng0, R) {
         }
       }
       blds.sort((a, b) => (a.cx * a.cx + a.cy * a.cy) - (b.cx * b.cx + b.cy * b.cy));
-      return { blds: blds.slice(0, 8000), roads: roads.slice(0, 12000), waters, lakes, greens };
+      const res = { blds: blds.slice(0, 8000), roads: roads.slice(0, 12000), waters, lakes, greens };
+      try { localStorage.setItem(ckey, JSON.stringify(res)); } catch (e) {}
+      return res;
     } catch (err) { lastErr = err; console.warn('Overpass falhou em', h, err); }
   }
   throw lastErr;
@@ -673,11 +681,52 @@ function disposeWorld() {
   S = null;
 }
 
+// Telhados que o OpenStreetMap não tem: detecta telhas cerâmicas (laranja/avermelhado) na imagem de satélite.
+function detectRoofs(img, lat0, lng0, N, R, dx, mLat, mLng, bFrac, bH, cover) {
+  if (!img) return 0;
+  try {
+    const cv = img.canvas, W = cv.width, H = cv.height, d = cv.getContext('2d').getImageData(0, 0, W, H).data;
+    const n = N * N, f = new Float32Array(n), SS = 3;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x = -R + i * dx, y = -R + j * dx; if (x * x + y * y > R * R) continue;
+      let c = 0;
+      for (let a = 0; a < SS; a++) for (let q = 0; q < SS; q++) {
+        const [u, v] = img.uv(lat0 - (y + ((q + 0.5) / SS - 0.5) * dx) / mLat, lng0 + (x + ((a + 0.5) / SS - 0.5) * dx) / mLng);
+        const px = Math.round(u * W), py = Math.round((1 - v) * H); if (px < 0 || py < 0 || px >= W || py >= H) continue;
+        const o = (py * W + px) * 4, r = d[o], g = d[o + 1], b = d[o + 2];
+        if (r >= 125 && r - g >= 28 && r - b >= 45 && g - b >= -6) c++;
+      }
+      f[j * N + i] = c / (SS * SS);
+    }
+    const lab = new Int32Array(n), keep = [], minC = Math.max(1, Math.ceil(12 / (dx * dx))), maxC = Math.ceil(900 / (dx * dx));
+    let total = 0, inside = 0;
+    for (let k = 0; k < n; k++) { const i = k % N, j = (k - i) / N, x = -R + i * dx, y = -R + j * dx; if (x * x + y * y <= R * R) inside++; }
+    for (let k0 = 0; k0 < n; k0++) {
+      if (lab[k0] || f[k0] < 0.4) continue;
+      const comp = [k0], st = [k0]; lab[k0] = 1;
+      while (st.length) {
+        const k = st.pop(), i = k % N, j = (k - i) / N;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
+          const q = jj * N + ii; if (!lab[q] && f[q] >= 0.4) { lab[q] = 1; comp.push(q); st.push(q); }
+        }
+      }
+      if (comp.length >= minC && comp.length <= maxC) for (const k of comp) keep.push(k);
+    }
+    if (keep.length > inside * 0.35) return 0; // provavelmente solo exposto vermelho, não telhado
+    for (const k of keep) {
+      if (cover[k] === 1 || cover[k] === 3 || cover[k] === 4) continue;
+      if (f[k] > bFrac[k]) bFrac[k] = Math.min(1, f[k] + 0.25);
+      if (bH[k] < 5) bH[k] = 5; total++;
+    }
+    return total;
+  } catch (e) { console.warn('Detecção de telhados indisponível', e); return 0; }
+}
 function buildWorld(lat0, lng0, R, elev, osm, img) {
   disposeWorld();
   const blds = osm.blds;
   const { mLat, mLng } = metersPerDeg(lat0);
-  const N = clamp(Math.round(2 * R / 3) + 1, MOBILE ? 112 : 128, MOBILE ? 160 : 256), dx = 2 * R / (N - 1), n = N * N;
+  const N = clamp(Math.round(2 * R / 2.2) + 1, MOBILE ? 128 : 160, MOBILE ? 224 : 340), dx = 2 * R / (N - 1), n = N * N;
   const raw = new Float32Array(n); let zmin = Infinity, zmax = -Infinity;
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const x = -R + i * dx, y = -R + j * dx;
@@ -703,6 +752,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
     }
   }
   const cover = rasterizeCover(N, R, dx, osm);
+  const roofsDet = detectRoofs(img, lat0, lng0, N, R, dx, mLat, mLng, bFrac, bH, cover);
   const sim = new Sim(terrain, bH, bFrac, cover);
   let covered = 0, tot = 0; for (let k = 0; k < n; k++) if (sim.inside[k]) { tot++; covered += bFrac[k]; }
   const coverPct = tot ? 100 * covered / tot : 0;
