@@ -650,7 +650,7 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: true, roadsOv: true, playing: true };
+const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true };
 let S = null; // estado do mundo atual
 const MAXP = MOBILE ? 14000 : 40000;
 const WATER = [0.12, 0.42, 0.95];
