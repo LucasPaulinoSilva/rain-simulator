@@ -192,7 +192,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
   <div id="topr">
     <button id="btnBack">← Trocar local</button>
     <button id="btnCenter">⌖ Centralizar</button>
-    <button id="btnEdit">✏ Editar mapa</button>
+    <button id="btnEdit" class="hidden">✏ Editar mapa</button>
     <div class="card" id="compass">
       <svg viewBox="-20 -20 40 40"><circle r="18" fill="none" stroke="#475569"/><text y="-9" font-size="7" fill="#94a3b8" text-anchor="middle">N</text><g id="arrow"><path d="M0 -10 L5 8 L0 4 L-5 8 Z" fill="#38bdf8"/></g></svg>
       <div>Vento de <b id="cardinal">N</b><br><span class="small" id="windTxt"></span></div>
@@ -266,7 +266,7 @@ class Sim {
     this.bH = bH; this.frac = bFrac || bH.map((v) => (v > 0 ? 1 : 0));
     // cobertura: 0 lote/terreno, 1 rua, 2 área verde, 3 curso d'água, 4 corpo d'água (sumidouro)
     this.cover = cover || new Uint8Array(n);
-    const OFF = [0, -0.3, 0, -0.8, -0.5]; // meio-fio (12 cm) e calha de canal (80 cm) rebaixam a superfície de escoamento
+    const OFF = [0, -0.4, 0, -0.8, -0.5]; // meio-fio (12 cm) e calha de canal (80 cm) rebaixam a superfície de escoamento
     this.zf = new Float32Array(n);
     for (let k = 0; k < n; k++) this.zf[k] = terrain.z[k] + OFF[this.cover[k]];
     this.loss = new Float32Array(n); this.nC = new Float32Array(n);
@@ -287,19 +287,24 @@ class Sim {
     }
     for (let k = 0; k < n; k++) if (this.inside[k] && !this.block[k]) act.push(k);
     this.active = Uint32Array.from(act);
+    this.iso = new Uint8Array(n);
     this.fillPits();
-    // telhados escoam para o vizinho livre mais baixo
+    // telhados escoam (calhas/beirais) para o terreno livre mais próximo, preferindo a rua; várias células de saída
+    this.drain = new Int32Array(n).fill(-1);
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const k = j * N + i;
       if (!(this.inside[k] && this.frac[k] > 0)) continue;
-      for (let r = 1; r <= 8 && this.drain[k] < 0; r++) {
-        let best = -1, bz = Infinity;
+      if (!this.block[k]) { this.drain[k] = k; continue; } // célula parcialmente coberta: a água cai ali mesmo
+      for (let r = 1; r <= 10 && this.drain[k] < 0; r++) {
+        let best = -1, bs = Infinity;
         for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
           if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
           const ii = i + di, jj = j + dj;
           if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
           const q = jj * N + ii;
-          if (this.inside[q] && !this.block[q] && z[q] < bz) { bz = z[q]; best = q; }
+          if (!(this.inside[q] && !this.block[q])) continue;
+          const sc = z[q] + (this.cover[q] === 1 ? -0.5 : 0) + 0.02 * Math.hypot(di, dj) + ((k * 2654435761 + q * 40503) % 97) * 1e-4; // rua é preferida; desempate pseudo-aleatório espalha a saída
+          if (sc < bs) { bs = sc; best = q; }
         }
         if (best >= 0) this.drain[k] = best;
       }
@@ -328,6 +333,7 @@ class Sim {
       if (!out) { for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const q = (j + dj) * N + i + di; if (!inside[q]) { out = true; break; } } }
       if (out) { done[k] = 1; push(k); }
     }
+    this.reach = done;
     while (hp.length) {
       const k = pop(), i = k % N, j = (k - i) / N;
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
@@ -337,6 +343,7 @@ class Sim {
         push(q);
       }
     }
+    for (let k = 0; k < n; k++) if (this.inside[k] && !block[k] && !done[k]) this.iso[k] = 1; // pátio cercado: a água se infiltra/some (não existe saída)
   }
   // edições manuais: 'h' casa (bloco ~9 m), 'w' muro (linha), 'd' bueiro/boca de lobo (capacidade em L/s)
   applyEdits(list, drainLs) {
@@ -378,12 +385,13 @@ class Sim {
     const nn = this.N * this.N, C = this.cover;
     for (let k = 0; k < nn; k++) {
       const c = C[k];
-      if (c === 1) { this.loss[k] = h.drain; this.nC[k] = 0.015; }                       // rua: asfalto; bueiros opcionais
+      if (c === 1) { this.loss[k] = h.drain; this.nC[k] = 0.013; }                       // rua: asfalto; bueiros opcionais
       else if (c === 2) { this.loss[k] = h.ks; this.nC[k] = Math.max(h.n, 0.15); }       // verde: infiltra o K_sat
       else if (c === 3) { this.loss[k] = 0; this.nC[k] = 0.035; }                         // canal natural
       else if (c === 4) { this.loss[k] = 1e4; this.nC[k] = 0.035; }                       // corpo d'água receptor: sumidouro
-      else { this.loss[k] = h.ks * (1 - h.imp / 100); this.nC[k] = h.n; }                 // lotes/terrenos
+      else { this.loss[k] = h.ks * (1 - h.imp / 100); this.nC[k] = Math.max(h.n * 2.5, 0.07); } // lotes/terrenos: quintais, muros e vegetação freiam o escoamento (mais que a rua)
       if (this.sink[k] > this.loss[k]) this.loss[k] = this.sink[k];                       // bueiro marcado à mão
+      if (this.iso[k] && this.loss[k] < 3000) this.loss[k] = 3000;                        // pátio cercado sem saída
     }
   }
   step(dtSim, rainMmH) {
