@@ -770,12 +770,29 @@ async function fetchElevation(lat0, lng0, R) {
     }
   };
 }
+// Realce da foto de satélite: mais luminosidade/contraste/cor e nitidez (máscara de nitidez 3×3) — só na textura; a detecção de telhados usa a original.
+function enhanceImagery(src) {
+  try {
+    const W = src.width, H = src.height, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const c = cv.getContext('2d', { willReadFrequently: true });
+    c.filter = 'brightness(1.12) contrast(1.1) saturate(1.12)'; c.drawImage(src, 0, 0); c.filter = 'none';
+    const im = c.getImageData(0, 0, W, H), d = im.data, o = new Uint8ClampedArray(d), a = 0.6;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const p = (y * W + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        const i = p + ch, blur = (d[i - 4] + d[i + 4] + d[i - W * 4] + d[i + W * 4]) * 0.125 + d[i] * 0.5;
+        o[i] = d[i] + a * (d[i] - blur) * 2;
+      }
+    }
+    im.data.set(o); c.putImageData(im, 0, 0); return cv;
+  } catch (e) { return src; }
+}
 async function fetchImagery(lat0, lng0, R) {
   try {
     const { mLat, mLng } = metersPerDeg(lat0);
     const dLat = R * 1.02 / mLat, dLng = R * 1.02 / mLng;
     let z = 19;
-    while (z > 14 && (lngToPx(lng0 + dLng, z) - lngToPx(lng0 - dLng, z)) > (MOBILE ? 2048 : 3072)) z--;
+    while (z > 14 && (lngToPx(lng0 + dLng, z) - lngToPx(lng0 - dLng, z)) > (MOBILE ? 3072 : 4096)) z--;
     const pxMin = lngToPx(lng0 - dLng, z), pxMax = lngToPx(lng0 + dLng, z);
     const pyMin = latToPx(lat0 + dLat, z), pyMax = latToPx(lat0 - dLat, z);
     const x0 = Math.floor(pxMin / 256), x1 = Math.floor(pxMax / 256), y0 = Math.floor(pyMin / 256), y1 = Math.floor(pyMax / 256);
@@ -890,7 +907,7 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true };
+const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true, bright: 1.2 };
 let S = null; // estado do mundo atual
 const MAXP = MOBILE ? 14000 : 40000;
 const WATER = [0.12, 0.42, 0.95];
@@ -1030,9 +1047,10 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
       const [u, v] = img.uv(lat0 - pos[k * 3 + 2] / mLat, lng0 + pos[k * 3] / mLng); uv[k * 2] = u; uv[k * 2 + 1] = v;
     }
     tg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    const tex = new THREE.CanvasTexture(img.canvas);
+    const tex = new THREE.CanvasTexture(enhanceImagery(img.canvas));
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    matMap = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
+    matMap = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }); // foto sem sombreamento extra (a imagem já tem suas sombras)
+    matMap.color.setScalar(P.bright);
   }
   const tmesh = new THREE.Mesh(tg, matCol); tmesh.receiveShadow = true;
   world.add(tmesh);
@@ -1230,6 +1248,7 @@ function applyView() {
   scene.background = bg;
   scene.fog = new THREE.Fog(bg, (S?.R || 500) * 3, (S?.R || 500) * 14);
   hemi.intensity = 1.5 - 0.25 * k; sun.intensity = 1.3 - 0.7 * k;
+  if (S && S.matMap) S.matMap.color.setScalar(P.bright);
   if (S) { S.rmesh.material.opacity = P.V / 100; S.rmesh.visible = P.rain; S.wmat.normalScale.setScalar(0.35 + 0.9 * Math.min(1, P.I / 80)); S.rain.cfg.z0 = P.z0; }
 }
 function infoUpdate() {
@@ -1349,6 +1368,7 @@ function tabSection(id) { const d = document.createElement('div'); d.className =
     <label class="chk"><input type="checkbox" id="showFlow" checked> linhas de fluxo da enxurrada</label>
     <label class="chk"><input type="checkbox" id="showTrail" checked> rastro do caminho da enxurrada</label></div>`;
   addCtl(t, { key: 'V', label: 'Visibilidade das gotas', min: 5, max: 100, step: 5, dec: 0, unit: () => '%' });
+  addCtl(t, { key: 'bright', label: 'Brilho da imagem', min: 0.7, max: 1.8, step: 0.05, dec: 2, unit: () => '×' });
 }
 const tabNames = [['rain', 'Chuva'], ['wind', 'Vento'], ['soil', 'Solo e água'], ['real', 'Tempo e previsão'], ['view', 'Visual']];
 for (const [id, name] of tabNames) {
