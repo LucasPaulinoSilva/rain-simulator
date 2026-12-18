@@ -141,6 +141,13 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc);flex:0 0 aut
 #view3d:has(#panel:not(.hidden)) #toggle{display:none}
 #panel .close{position:absolute;top:8px;right:10px;min-height:32px;width:32px;padding:0;border-radius:50%;font-size:14px}
 @media(max-width:700px){#panel #tabs{margin-right:36px}}
+
+#editbar{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:10px 12px;z-index:6;display:grid;gap:8px}
+.etools{display:flex;gap:6px;flex-wrap:wrap}
+.etools button{flex:1 1 auto;min-height:40px;padding:6px 10px;font-size:13px}
+.etools button.on{background:linear-gradient(135deg,rgba(56,189,248,.35),rgba(99,102,241,.35));border-color:var(--acc);color:#fff}
+.elbl{display:flex;align-items:center;gap:8px}
+.elbl .num{width:80px}
 </style>
 </head>
 <body>
@@ -185,10 +192,18 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
   <div id="topr">
     <button id="btnBack">← Trocar local</button>
     <button id="btnCenter">⌖ Centralizar</button>
+    <button id="btnEdit">✏ Editar mapa</button>
     <div class="card" id="compass">
       <svg viewBox="-20 -20 40 40"><circle r="18" fill="none" stroke="#475569"/><text y="-9" font-size="7" fill="#94a3b8" text-anchor="middle">N</text><g id="arrow"><path d="M0 -10 L5 8 L0 4 L-5 8 Z" fill="#38bdf8"/></g></svg>
       <div>Vento de <b id="cardinal">N</b><br><span class="small" id="windTxt"></span></div>
     </div>
+  </div>
+  <div class="card hidden" id="editbar">
+    <div class="small" id="editHint">Escolha uma ferramenta e toque no terreno.</div>
+    <div class="etools">
+      <button data-e="d">🕳 Bueiro</button><button data-e="h">🏠 Casa</button><button data-e="w">🧱 Muro</button><button data-e="x">🗑 Apagar</button><button id="btnEditDone" class="primary">Pronto</button>
+    </div>
+    <label class="small elbl">Capacidade do bueiro <input type="number" class="num" id="drainLs" value="60" min="5" max="500" step="5"> L/s</label>
   </div>
   <button id="toggle">⚙ Controles</button>
   <div class="card" id="panel"><button class="close" id="btnClosePanel" aria-label="Fechar">✕</button>
@@ -295,6 +310,7 @@ class Sim {
     this.g = new Float32Array(8);
     this.vx = new Float32Array(n); this.vz = new Float32Array(n); this.acc = new Float32Array(n);
     this.qx = new Float32Array(n); this.qz = new Float32Array(n); this.sc = new Float32Array(n);
+    this.block0 = this.block.slice(); this.sink = new Float32Array(n); this.ev = 0;
     this.setHydro({ ks: 0, imp: 0, n: 0.03, drain: 0 });
     this.totalIn = 0; // m de lâmina caída (soma de células) — para teste de conservação
   }
@@ -322,6 +338,30 @@ class Sim {
       }
     }
   }
+  // edições manuais: 'h' casa (bloco ~9 m), 'w' muro (linha), 'd' bueiro/boca de lobo (capacidade em L/s)
+  applyEdits(list, drainLs) {
+    const N = this.N, dx = this.dx, R = this.R, n = N * N;
+    this.block.set(this.block0); this.sink.fill(0);
+    const setB = (i, j) => { if (i >= 0 && j >= 0 && i < N && j < N && this.inside[j * N + i]) this.block[j * N + i] = 1; };
+    for (const e of list) {
+      if (e.t === 'h') {
+        const c = Math.max(1.2, 4.5 / dx), ci = (e.x + R) / dx, cj = (e.z + R) / dx;
+        for (let j = Math.floor(cj - c); j <= Math.ceil(cj + c); j++) for (let i = Math.floor(ci - c); i <= Math.ceil(ci + c); i++) if (Math.abs(i - ci) <= c && Math.abs(j - cj) <= c) setB(i, j);
+      } else if (e.t === 'w') {
+        const L = Math.hypot(e.x2 - e.x, e.z2 - e.z), st = Math.max(1, Math.ceil(L / (dx * 0.5)));
+        for (let s = 0; s <= st; s++) { const x = e.x + (e.x2 - e.x) * s / st, z = e.z + (e.z2 - e.z) * s / st; setB(Math.round((x + R) / dx), Math.round((z + R) / dx)); }
+      } else if (e.t === 'd') {
+        const i = Math.round((e.x + R) / dx), j = Math.round((e.z + R) / dx);
+        if (i >= 0 && j >= 0 && i < N && j < N) this.sink[j * N + i] = (drainLs / 1000) / (dx * dx) * 3.6e6;
+      }
+    }
+    const act = [];
+    for (let k = 0; k < n; k++) {
+      if (this.block[k]) { this.w[k] = 0; this.qx[k] = 0; this.qz[k] = 0; this.vx[k] = 0; this.vz[k] = 0; this.sink[k] = 0; }
+      else if (this.inside[k]) act.push(k);
+    }
+    this.active = Uint32Array.from(act); this.ev++;
+  }
   reset() { this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
   // velocidade (bilinear) no ponto (x,y) do mundo
   vel(x, y, out) {
@@ -333,7 +373,7 @@ class Sim {
   // dtSim em segundos simulados; chuva e infiltração em mm/h; manning n
   // parâmetros hidrológicos por tipo de cobertura (cache para não recalcular à toa)
   setHydro(h) {
-    const key = [h.ks, h.imp, h.n, h.drain].join();
+    const key = [h.ks, h.imp, h.n, h.drain, this.ev].join();
     if (key === this.hKey) return; this.hKey = key;
     const nn = this.N * this.N, C = this.cover;
     for (let k = 0; k < nn; k++) {
@@ -343,6 +383,7 @@ class Sim {
       else if (c === 3) { this.loss[k] = 0; this.nC[k] = 0.035; }                         // canal natural
       else if (c === 4) { this.loss[k] = 1e4; this.nC[k] = 0.035; }                       // corpo d'água receptor: sumidouro
       else { this.loss[k] = h.ks * (1 - h.imp / 100); this.nC[k] = h.n; }                 // lotes/terrenos
+      if (this.sink[k] > this.loss[k]) this.loss[k] = this.sink[k];                       // bueiro marcado à mão
     }
   }
   step(dtSim, rainMmH) {
@@ -998,6 +1039,9 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   S.avgSlope = sc ? ssum / sc : 0;
   if (!matMap && P.mode === 'map') { P.mode = 'hyp'; $('mode').value = 'hyp'; }
   S.ou1 = 0; S.ou2 = 0; S.clock = 0; S.real = null;
+  S.edits = []; try { S.edits = JSON.parse(localStorage.getItem(edKey()) || '[]'); } catch (e) {}
+  EDIT.mode = null; EDIT.p1 = null; $('editbar').classList.add('hidden');
+  if (S.edits.length) applyEditsNow(); else rebuildMarkers();
   rain.configure({ R, H, vf, z0: P.z0 });
   buildBase();
   resetReal();
@@ -1383,6 +1427,65 @@ $('btnGo').onclick = async () => {
     console.error(e); loading('Erro: ' + e.message + '. Verifique a conexão e tente de novo.', true);
   }
 };
+
+
+// ---------- edição manual: bueiros, casas e muros ----------
+const EDIT = { mode: null, p1: null };
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const mkMat = { d: new THREE.MeshBasicMaterial({ color: 0x22d3ee }), h: new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.55 }), w: new THREE.MeshBasicMaterial({ color: 0xe2e8f0 }) };
+const edKey = () => S ? 'ed1:' + S.lat0.toFixed(4) + ',' + S.lng0.toFixed(4) + ',' + Math.round(S.R) : '';
+function edHint(t) { $('editHint').textContent = t; }
+function rebuildMarkers() {
+  if (!S) return;
+  if (S.mk) { world.remove(S.mk); S.mk.traverse((o) => o.geometry?.dispose?.()); }
+  S.mk = new THREE.Group(); world.add(S.mk);
+  const u = Math.max(1, S.R / 250);
+  for (const e of S.edits) {
+    if (e.t === 'd') { const m = new THREE.Mesh(new THREE.CylinderGeometry(1.2 * u, 1.2 * u, 1.2 * u, 12), mkMat.d); m.position.set(e.x, S.terrain.zAt(e.x, e.z) + 0.6 * u, e.z); S.mk.add(m); }
+    else if (e.t === 'h') { const m = new THREE.Mesh(new THREE.BoxGeometry(9, 3, 9), mkMat.h); m.position.set(e.x, S.terrain.zAt(e.x, e.z) + 1.5, e.z); S.mk.add(m); }
+    else if (e.t === 'w') {
+      const L = Math.hypot(e.x2 - e.x, e.z2 - e.z), m = new THREE.Mesh(new THREE.BoxGeometry(L, 1.8, 0.6 * u), mkMat.w);
+      m.position.set((e.x + e.x2) / 2, Math.max(S.terrain.zAt(e.x, e.z), S.terrain.zAt(e.x2, e.z2)) + 0.9, (e.z + e.z2) / 2); m.rotation.y = -Math.atan2(e.z2 - e.z, e.x2 - e.x); S.mk.add(m);
+    }
+  }
+  if (EDIT.p1) { const m = new THREE.Mesh(new THREE.SphereGeometry(1.4 * u, 10, 8), mkMat.w); m.position.set(EDIT.p1.x, S.terrain.zAt(EDIT.p1.x, EDIT.p1.z) + 1, EDIT.p1.z); S.mk.add(m); }
+}
+function applyEditsNow() {
+  if (!S) return;
+  S.sim.applyEdits(S.edits, +$('drainLs').value || 60);
+  try { localStorage.setItem(edKey(), JSON.stringify(S.edits)); } catch (e) {}
+  rebuildMarkers();
+}
+function setEditMode(m) {
+  EDIT.mode = m; EDIT.p1 = null;
+  for (const b of $('editbar').querySelectorAll('button[data-e]')) b.classList.toggle('on', b.dataset.e === m);
+  edHint(m === 'd' ? 'Toque na rua onde há bueiro ou boca de lobo.' : m === 'h' ? 'Toque no centro de uma casa que o modelo não reconheceu.' : m === 'w' ? 'Toque no início e depois no fim do muro.' : m === 'x' ? 'Toque num item marcado para apagar.' : 'Escolha uma ferramenta e toque no terreno.');
+  rebuildMarkers();
+}
+$('btnEdit').onclick = () => { if (!S) return; $('editbar').classList.remove('hidden'); $('panel').classList.add('hidden'); setEditMode(null); };
+$('btnEditDone').onclick = () => { $('editbar').classList.add('hidden'); setEditMode(null); };
+for (const b of $('editbar').querySelectorAll('button[data-e]')) b.onclick = () => setEditMode(EDIT.mode === b.dataset.e ? null : b.dataset.e);
+$('drainLs').onchange = applyEditsNow;
+let pdn = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { pdn = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!S || !EDIT.mode || !pdn || $('editbar').classList.contains('hidden')) return;
+  if (Math.hypot(e.clientX - pdn.x, e.clientY - pdn.y) > 8 || performance.now() - pdn.t > 500) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObject(S.tmesh, false)[0]; if (!hit) return;
+  const x = hit.point.x, z = hit.point.z;
+  if (x * x + z * z > S.R * S.R) return;
+  if (EDIT.mode === 'x') {
+    let bi = -1, bd = 12;
+    S.edits.forEach((ed, i) => { const d = ed.t === 'w' ? Math.min(Math.hypot(ed.x - x, ed.z - z), Math.hypot(ed.x2 - x, ed.z2 - z), Math.hypot((ed.x + ed.x2) / 2 - x, (ed.z + ed.z2) / 2 - z)) : Math.hypot(ed.x - x, ed.z - z); if (d < bd) { bd = d; bi = i; } });
+    if (bi >= 0) { S.edits.splice(bi, 1); applyEditsNow(); }
+  } else if (EDIT.mode === 'w') {
+    if (!EDIT.p1) { EDIT.p1 = { x, z }; rebuildMarkers(); edHint('Agora toque no fim do muro.'); }
+    else { S.edits.push({ t: 'w', x: EDIT.p1.x, z: EDIT.p1.z, x2: x, z2: z }); EDIT.p1 = null; edHint('Muro marcado. Toque para outro ou escolha outra ferramenta.'); applyEditsNow(); }
+  } else { S.edits.push({ t: EDIT.mode, x, z }); applyEditsNow(); }
+});
 
 // ---------- loop ----------
 const clock = new THREE.Clock();
