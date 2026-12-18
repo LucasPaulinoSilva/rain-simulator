@@ -1,0 +1,7 @@
+{
+  "appId": "br.com.simuladorchuva",
+  "appName": "Simulador de Chuva",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
+}

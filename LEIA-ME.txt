@@ -1,0 +1,14 @@
+SIMULADOR DE CHUVA - projeto para gerar o APK (Android)
+
+Como gerar o APK sem instalar nada no computador (GitHub Actions, gratuito):
+1. Crie uma conta em github.com e um repositorio novo (pode ser privado).
+2. Envie TODO o conteudo desta pasta para o repositorio, inclusive a pasta oculta .github
+   (se o upload por arrastar nao levar a pasta .github, use "Add file > Create new file",
+   digite .github/workflows/build-apk.yml como nome e cole o conteudo do arquivo).
+3. Abra a aba "Actions", escolha "Gerar APK" e clique em "Run workflow".
+4. Quando terminar (uns 5 a 8 minutos), abra a execucao e baixe "simulador-chuva-apk" em Artifacts.
+5. Descompacte, copie o app-debug.apk para o celular e instale
+   (o Android pede para permitir instalar apps de fontes desconhecidas).
+
+Observacao: e um APK de teste (debug), assinado com chave de depuracao. Serve para uso pessoal.
+O app precisa de internet para baixar mapa, elevacao, construcoes e clima.
