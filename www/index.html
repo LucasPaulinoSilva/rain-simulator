@@ -82,6 +82,65 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   #toggle{top:auto;right:6px;bottom:calc(env(safe-area-inset-bottom) + 12px);z-index:5}
   #setupbar{padding-bottom:max(10px,env(safe-area-inset-bottom))}
 }
+
+/* ===== visual moderno ===== */
+:root{--bg:#0b1020;--panel:rgba(14,20,38,.72);--line:rgba(148,163,184,.18);--acc:#38bdf8;--acc2:#6366f1;--r:16px}
+html,body{font:14px/1.4 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+button{background:rgba(30,41,59,.7);border:1px solid var(--line);border-radius:999px;padding:10px 16px;min-height:42px;font-weight:500;transition:background .15s,transform .1s,border-color .15s;backdrop-filter:blur(10px)}
+button:hover{background:rgba(51,65,85,.8)}
+button.primary{background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff;border:0;box-shadow:0 6px 20px rgba(56,189,248,.28);font-weight:600}
+button.primary:hover{filter:brightness(1.08)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 8px 30px rgba(0,0,0,.35);backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3)}
+#setupbar{background:var(--panel);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:22px 22px 0 0;padding:14px 16px;gap:12px;box-shadow:0 -10px 40px rgba(0,0,0,.4)}
+#setupbar #btnGo{min-height:50px;font-size:16px;border-radius:14px}
+.row input[type=text],.num,.sec select,.sec input[type=date]{background:rgba(2,6,23,.55);border:1px solid var(--line);border-radius:12px;padding:10px 12px;color:var(--txt);outline:none}
+.row input[type=text]:focus,.num:focus,.sec select:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(56,189,248,.18)}
+.num{border-radius:10px;padding:6px 8px}
+input[type=range]{-webkit-appearance:none;appearance:none;height:28px;background:transparent}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:6px;background:linear-gradient(90deg,rgba(56,189,248,.55),rgba(99,102,241,.35))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-9px;border-radius:50%;background:#fff;border:3px solid var(--acc);box-shadow:0 2px 8px rgba(0,0,0,.4)}
+input[type=range]::-moz-range-track{height:6px;border-radius:6px;background:rgba(56,189,248,.4)}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:#fff;border:3px solid var(--acc)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc);flex:0 0 auto}
+.chk{padding:4px 0;min-height:32px}
+#stats{padding:12px 14px;font-size:12.5px;min-width:190px}
+#stats b{font-variant-numeric:tabular-nums}
+#topr{gap:8px}
+#topr button{box-shadow:0 6px 20px rgba(0,0,0,.35);padding:8px 14px;min-height:40px;font-size:13px}
+#compass{padding:8px 12px;border-radius:999px}
+#toggle{background:linear-gradient(135deg,#38bdf8,#6366f1);border:0;color:#fff;font-weight:600;box-shadow:0 8px 24px rgba(56,189,248,.35);z-index:5}
+#panel{border-radius:22px;padding:12px 14px 14px;scrollbar-width:thin}
+#tabs{background:rgba(2,6,23,.45);padding:4px;border-radius:999px;gap:2px;overflow-x:auto;scrollbar-width:none;flex-wrap:nowrap}
+#tabs::-webkit-scrollbar{display:none}
+#tabs button{border:0;background:transparent;backdrop-filter:none;white-space:nowrap;flex:0 0 auto;min-height:36px;padding:6px 14px;font-size:13px;color:var(--mut)}
+#tabs button.on{background:linear-gradient(135deg,rgba(56,189,248,.28),rgba(99,102,241,.28));color:#fff}
+.chips button{min-height:34px;padding:5px 12px;font-size:12.5px}
+.chips button.on{background:rgba(56,189,248,.18);border-color:var(--acc);color:#fff}
+.ctl{padding:6px 0}
+.lbl{font-size:12.5px}
+@media(max-width:700px){
+  #stats{padding:8px 10px;border-radius:14px;font-size:11.5px}
+  #topr button{padding:6px 12px;min-height:38px;font-size:12.5px}
+  #panel{left:8px;right:8px;max-height:52vh;border-radius:22px;padding:10px 12px 12px;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+  #panel::before{content:"";display:block;width:40px;height:4px;border-radius:4px;background:rgba(148,163,184,.4);margin:0 auto 10px}
+  #toggle{min-height:48px;padding:0 20px;font-size:15px}
+  #tabs button{min-height:40px}
+  .num{width:92px;font-size:16px}
+  .ctl{grid-template-columns:1fr 92px}
+  .btns button{flex:1 1 auto}
+  #setupbar{padding:14px 14px calc(14px + env(safe-area-inset-bottom))}
+  .leaflet-control-zoom{display:none}
+}
+
+#setupbar{min-width:0;overflow:hidden}
+#setupbar>*{min-width:0;max-width:100%}
+.row{min-width:0}
+.row button{flex:0 0 auto;padding:10px 14px}
+#btnGeo{width:46px;padding:0}
+#setupbar input[type=range]{width:100%;margin:0}
+#view3d:has(#panel:not(.hidden)) #toggle{display:none}
+#panel .close{position:absolute;top:8px;right:10px;min-height:32px;width:32px;padding:0;border-radius:50%;font-size:14px}
+@media(max-width:700px){#panel #tabs{margin-right:36px}}
 </style>
 </head>
 <body>
@@ -132,7 +191,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
     </div>
   </div>
   <button id="toggle">⚙ Controles</button>
-  <div class="card" id="panel">
+  <div class="card" id="panel"><button class="close" id="btnClosePanel" aria-label="Fechar">✕</button>
     <div id="tabs"></div>
     <div id="tabBody"></div>
     <div class="btns">
@@ -184,6 +243,7 @@ class Terrain {
   }
 }
 
+const MAXSUB = 14;
 class Sim {
   constructor(terrain, bH, bFrac, cover) {
     const N = terrain.N, n = N * N, R = terrain.R, dx = terrain.dx;
@@ -233,10 +293,11 @@ class Sim {
     this.nb = [[-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1], [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]];
     this.g = new Float32Array(8);
     this.vx = new Float32Array(n); this.vz = new Float32Array(n); this.acc = new Float32Array(n);
+    this.qx = new Float32Array(n); this.qz = new Float32Array(n); this.sc = new Float32Array(n);
     this.setHydro({ ks: 0, imp: 0, n: 0.03, drain: 0 });
     this.totalIn = 0; // m de lâmina caída (soma de células) — para teste de conservação
   }
-  reset() { this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
+  reset() { this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
   // velocidade (bilinear) no ponto (x,y) do mundo
   vel(x, y, out) {
     const N = this.N, f = (v) => Math.min(Math.max((v + this.R) / this.dx, 0), N - 1.001);
@@ -270,39 +331,77 @@ class Sim {
     // chuva que cai sobre telhados (cobertura parcial ou total da célula) escorre para o terreno livre mais baixo ao redor
     for (let a = 0; a < rc.length; a++) { const k = rc[a]; w[this.drain[k]] += rain * fr[k]; }
     for (let a = 0; a < act.length; a++) { const k = act[a]; w[k] = Math.max(0, w[k] - loss[k] * lossK); }
-    w2.set(w); this.vx.fill(0); this.vz.fill(0);
-    const nb = this.nb, g = this.g;
-    for (let a = 0; a < act.length; a++) {
-      const k = act[a], wk = w[k];
-      if (wk < 1e-6) continue;
-      const i = k % N, j = (k - i) / N, h = z[k] + wk;
-      let sum = 0, smax = 0;
-      for (let m = 0; m < 8; m++) {
-        const ii = i + nb[m][0], jj = j + nb[m][1];
-        g[m] = 0;
-        if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
-        const q = jj * N + ii;
-        if (block[q]) continue;
-        if (nb[m][2] > 1 && (block[j * N + i + nb[m][0]] || block[(j + nb[m][1]) * N + i])) continue; // não "corta quina" entre casas
-        const gr = (h - (z[q] + w[q])) / (nb[m][2] * dx);
-        if (gr > 0) { g[m] = gr; sum += gr; if (gr > smax) smax = gr; }
+    // ---- hidrodinâmica: formulação inercial (Bates et al. 2010, LISFLOOD-FP) com atrito de Manning semi-implícito ----
+    // a água ganha quantidade de movimento (acelera ladeira abaixo, forma correntes nas ruas, represa em obstáculos);
+    // casas são paredes (fluxo zero); conserva volume.
+    const g = 9.81, nn = N * N, qx = this.qx, qz = this.qz, sc = this.sc, ZW = this.zf;
+    let hmax = 0.01; for (let a = 0; a < act.length; a++) { const v = w[act[a]]; if (v > hmax) hmax = v; }
+    const subs = Math.min(MAXSUB, Math.max(1, Math.ceil(dtSim / (0.5 * dx / Math.sqrt(g * hmax)))));
+    const dt = dtSim / subs, th = 0.9, inv = dt / dx;
+    this.vx.fill(0); this.vz.fill(0);
+    for (let sb = 0; sb < subs; sb++) {
+      for (let a = 0; a < act.length; a++) {
+        const k = act[a], i = k % N, j = (k - i) / N;
+        // face leste (k -> k+1)
+        let q2 = 0;
+        if (i < N - 1) {
+          const p = k + 1;
+          if (!block[p]) {
+            const ha = ZW[k] + w[k], hb = ZW[p] + w[p], hf = Math.max(ha, hb) - Math.max(ZW[k], ZW[p]);
+            if (hf > 1e-4) {
+              const qo = qx[k], qm = th * qo + (1 - th) * 0.5 * ((i > 0 ? qx[k - 1] : 0) + (i < N - 2 ? qx[k + 1] : 0));
+              const nf = 0.5 * (nC[k] + nC[p]);
+              let qn = (qm - g * hf * dt * (hb - ha) / dx) / (1 + g * dt * nf * nf * Math.abs(qo) / Math.pow(hf, 7 / 3));
+              const qlim = hf * Math.sqrt(g * hf) * 1.2; if (qn > qlim) qn = qlim; else if (qn < -qlim) qn = -qlim;
+              q2 = qn;
+            }
+          }
+        }
+        qx[k] = q2;
+        // face sul (k -> k+N)
+        let r2 = 0;
+        if (j < N - 1) {
+          const p = k + N;
+          if (!block[p]) {
+            const ha = ZW[k] + w[k], hb = ZW[p] + w[p], hf = Math.max(ha, hb) - Math.max(ZW[k], ZW[p]);
+            if (hf > 1e-4) {
+              const qo = qz[k], qm = th * qo + (1 - th) * 0.5 * ((j > 0 ? qz[k - N] : 0) + (j < N - 2 ? qz[k + N] : 0));
+              const nf = 0.5 * (nC[k] + nC[p]);
+              let qn = (qm - g * hf * dt * (hb - ha) / dx) / (1 + g * dt * nf * nf * Math.abs(qo) / Math.pow(hf, 7 / 3));
+              const qlim = hf * Math.sqrt(g * hf) * 1.2; if (qn > qlim) qn = qlim; else if (qn < -qlim) qn = -qlim;
+              r2 = qn;
+            }
+          }
+        }
+        qz[k] = r2;
       }
-      if (sum <= 0) continue;
-      const v = (1 / nC[k]) * Math.pow(wk, 2 / 3) * Math.sqrt(smax);
-      const f = Math.min(0.9, v * dtSim / dx);
-      const out = wk * f;
-      let sx = 0, sz = 0;
-      for (let m = 0; m < 8; m++) if (g[m] > 0) { sx += g[m] * nb[m][0] / nb[m][2]; sz += g[m] * nb[m][1] / nb[m][2]; }
-      const nr = Math.hypot(sx, sz) || 1, vc = Math.min(v, 4);
-      this.vx[k] = vc * sx / nr; this.vz[k] = vc * sz / nr;
-      if (out <= 0) continue;
-      this.acc[k] += out;
-      w2[k] -= out;
-      for (let m = 0; m < 8; m++) {
-        if (g[m] > 0) w2[(j + nb[m][1]) * N + (i + nb[m][0])] += out * g[m] / sum;
+      // limita a saída de cada célula ao volume que ela tem
+      for (let a = 0; a < act.length; a++) {
+        const k = act[a], i = k % N, j = (k - i) / N;
+        const out = Math.max(qx[k], 0) + (i > 0 ? Math.max(-qx[k - 1], 0) : 0) + Math.max(qz[k], 0) + (j > 0 ? Math.max(-qz[k - N], 0) : 0);
+        const lim = out * inv; sc[k] = lim > w[k] ? (w[k] / lim) : 1;
       }
+      for (let a = 0; a < act.length; a++) {
+        const k = act[a], i = k % N, j = (k - i) / N;
+        if (qx[k] > 0) qx[k] *= sc[k]; else if (qx[k] < 0 && i < N - 1) qx[k] *= sc[k + 1];
+        if (qz[k] > 0) qz[k] *= sc[k]; else if (qz[k] < 0 && j < N - 1) qz[k] *= sc[k + N];
+      }
+      for (let a = 0; a < act.length; a++) {
+        const k = act[a], i = k % N, j = (k - i) / N;
+        const d = (i > 0 ? qx[k - 1] : 0) - qx[k] + (j > 0 ? qz[k - N] : 0) - qz[k];
+        w[k] = Math.max(0, w[k] + d * inv);
+        this.acc[k] += (Math.max(qx[k], 0) + Math.max(qz[k], 0) + Math.max(-(i > 0 ? qx[k - 1] : 0), 0) + Math.max(-(j > 0 ? qz[k - N] : 0), 0)) * inv;
+      }
+      for (let k = 0; k < nn; k++) if (!inside[k]) w[k] = 0;
     }
-    w.set(w2);
+    // velocidade no centro da célula (m/s) para os traçadores e a cor da água
+    for (let a = 0; a < act.length; a++) {
+      const k = act[a], i = k % N, j = (k - i) / N, h = w[k];
+      if (h < 1e-4) continue;
+      const ux = 0.5 * (qx[k] + (i > 0 ? qx[k - 1] : 0)) / h, uz = 0.5 * (qz[k] + (j > 0 ? qz[k - N] : 0)) / h;
+      const sp = Math.hypot(ux, uz), c = sp > 6 ? 6 / sp : 1;
+      this.vx[k] = ux * c; this.vz[k] = uz * c;
+    }
   }
   surfAt(x, y) {
     const N = this.N, i = Math.min(N - 1, Math.max(0, Math.round((x + this.R) / this.dx)));
@@ -1122,6 +1221,7 @@ $('btnPlay').onclick = () => { P.playing = !P.playing; $('btnPlay').textContent 
 $('btnReset').onclick = () => { if (S) { S.sim.reset(); S.simT = 0; S.acc = 0; } };
 $('btnCenter').onclick = () => { if (!S) return; camera.position.copy(S.camPos); controls.target.copy(S.camTarget); controls.update(); };
 $('toggle').onclick = () => $('panel').classList.toggle('hidden');
+$('btnClosePanel').onclick = () => $('panel').classList.add('hidden');
 if (MOBILE) $('panel').classList.add('hidden'); // no celular os controles começam recolhidos
 
 // --- dados reais e previsão (Open-Meteo)
@@ -1267,7 +1367,7 @@ function tick() {
     S.wnorm.offset.x += dt * 0.04; S.wnorm.offset.y += dt * 0.025;
     const dtSim = dt * P.T;
     S.sim.setHydro({ ks: P.ks, imp: P.imp, n: P.n, drain: P.drain });
-    for (let s = 0; s < 2; s++) S.sim.step(dtSim / 2, P.I);
+    { const ns = MOBILE ? 1 : 2; for (let s = 0; s < ns; s++) S.sim.step(dtSim / ns, P.I); }
     if (P.flow) { S.tracers.update(dt, dtSim, S.sim, S.terrain); S.fpos.needsUpdate = true; S.fcol.needsUpdate = true; }
     S.simT += dtSim; S.acc += P.I * dtSim / 3600;
     if (P.real && S.real) {
