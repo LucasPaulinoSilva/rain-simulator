@@ -1091,8 +1091,8 @@ function tabSection(id) { const d = document.createElement('div'); d.className =
   const t = tabSection('view'); t.style.display = 'none';
   t.innerHTML = `<div><div class="lbl"><span>Aparência do terreno</span></div><select id="mode"><option value="map">Imagem do mapa</option><option value="hyp">Altitude</option><option value="slope">Declividade</option></select></div>
     <div style="display:grid;gap:6px"><label class="chk"><input type="checkbox" id="showWater" checked> mostrar água</label>
-    <label class="chk"><input type="checkbox" id="showOutline" checked> contorno das construções (obstáculos do modelo)</label>
-    <label class="chk"><input type="checkbox" id="showRoads" checked> ruas e cursos d'água considerados</label>
+    <label class="chk"><input type="checkbox" id="showOutline"> contorno das construções (obstáculos do modelo)</label>
+    <label class="chk"><input type="checkbox" id="showRoads"> ruas e cursos d'água considerados</label>
     <label class="chk"><input type="checkbox" id="showBld"> volumes 3D das construções (só visual)</label>
     <label class="chk"><input type="checkbox" id="showRain" checked> gotas de chuva</label>
     <label class="chk"><input type="checkbox" id="showFlow" checked> linhas de fluxo da enxurrada</label>
