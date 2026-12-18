@@ -181,6 +181,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
 
 <div id="view3d" class="hidden">
   <div class="card" id="stats">
+    <div><span>Hora do dia</span><b id="sHour">–</b></div>
     <div><span>Tempo simulado</span><b id="sTime">00:00:00</b></div>
     <div id="rowClock" class="hidden"><span>Horário dos dados</span><b id="sClock"></b></div>
     <div><span>Chuva acumulada</span><b id="sAcc">0 mm</b></div>
@@ -907,7 +908,7 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true, bright: 1.2 };
+const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true, bright: 1.2, hour: (() => { const d = new Date(); return d.getHours() + d.getMinutes() / 60; })(), autoDay: true };
 let S = null; // estado do mundo atual
 const MAXP = MOBILE ? 14000 : 40000;
 const WATER = [0.12, 0.42, 0.95];
@@ -1241,14 +1242,57 @@ function applyWind() {
   const wi = $('windInfo'); if (wi) wi.innerHTML = `Escala Beaufort: <b>${bf} – ${BEAU_NAME[bf]}</b> · rajadas até ~<b>${(P.W * P.G * 3.6).toFixed(0)} km/h</b>. Vento a 10 m de altura; as gotas sentem o perfil logarítmico (mais forte no alto).`;
   windStep(0);
 }
+// ---------- céu dinâmico: cor do fundo, luzes, sol e estrelas seguem a hora do dia com transição suave ----------
+const SKY = [[0, 0x040814], [4.6, 0x070d22], [5.4, 0x2a2f5c], [6.1, 0xe8a07c], [6.9, 0x9fb9dc], [8, 0x9ccbf2], [12, 0x8ec4f4], [16, 0x9ccbf2], [17.3, 0xb7bfd8], [18.0, 0xe8946f], [18.8, 0x3a3566], [19.6, 0x0b1230], [24, 0x040814]];
+const skyC = new THREE.Color(), skyA = new THREE.Color(), skyB = new THREE.Color();
+function skyAt(h, out) {
+  for (let i = 0; i < SKY.length - 1; i++) if (h >= SKY[i][0] && h <= SKY[i + 1][0]) {
+    const f = (h - SKY[i][0]) / (SKY[i + 1][0] - SKY[i][0]), e = f * f * (3 - 2 * f);
+    return out.set(SKY[i][1]).lerp(skyB.set(SKY[i + 1][1]), e);
+  }
+  return out.set(SKY[0][1]);
+}
+const stars = (() => {
+  const n = 700, p = new Float32Array(n * 3); let sd = 11;
+  const r = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < n; i++) { const u = r() * 2 - 1, a = r() * Math.PI * 2, q = Math.sqrt(1 - u * u), y = Math.abs(u) * 0.95 + 0.05; p[i * 3] = q * Math.cos(a); p[i * 3 + 1] = y; p[i * 3 + 2] = q * Math.sin(a); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  const m = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  m.frustumCulled = false; scene.add(m); return m;
+})();
+function hourNow() {
+  if (P.real && S && S.real) { const p = S.real.pts, i = Math.min(p.length - 1, Math.floor(S.clock / 3600)); return (+p[i].t.slice(11, 13) + (S.clock % 3600) / 3600) % 24; }
+  return P.autoDay && S ? (P.hour + S.simT / 3600) % 24 : P.hour % 24;
+}
+function applySky() {
+  const h = hourNow(), k = Math.min(1, P.I / 100), R = S?.R || 500;
+  const phi = Math.PI * (h - 6) / 12, el = Math.sin(phi);            // elevação do sol: >0 de 6h às 18h
+  const day = Math.min(1, Math.max(0, (el + 0.08) / 0.34)), dayS = day * day * (3 - 2 * day);
+  const warm = Math.exp(-Math.pow((el - 0.06) / 0.2, 2)) * (el > -0.25 ? 1 : 0);
+  skyAt(h, skyC);
+  const grey = skyA.set(0x7d8b9c).multiplyScalar(0.1 + 0.9 * dayS);   // chuva forte: céu cinza, mais escuro à noite
+  const bg = skyC.clone().lerp(grey, 0.75 * k);
+  scene.background = bg;
+  if (!scene.fog) scene.fog = new THREE.Fog(bg, 1, 2);
+  scene.fog.color.copy(bg); scene.fog.near = R * 3; scene.fog.far = R * 14;
+  hemi.intensity = (0.32 + 1.2 * dayS) * (1 - 0.17 * k); hemi.color.set(0xe6eefc).lerp(skyA.set(0x6f86c8), 1 - dayS);
+  const sunUp = Math.max(0, el);
+  sun.intensity = 1.35 * Math.pow(sunUp, 0.6) * (1 - 0.55 * k) + (1 - dayS) * 0.16 * (1 - 0.5 * k); // à noite sobra luz azulada fraca (lua)
+  sun.color.set(0xfff3e0).lerp(skyA.set(0xff8f4a), warm * 0.9).lerp(skyA.set(0x9db4ff), 1 - dayS);
+  const ex = Math.cos(phi), ey = el >= 0 ? el : -el * 0.6;            // à noite a luz vem do lado oposto (lua)
+  sun.position.set(ex * R * 1.2, Math.max(0.12, ey) * R * 1.4 + (S?.zr || 0), R * 0.35);
+  sun.target.position.set(0, 0, 0); sun.target.updateMatrixWorld();
+  stars.material.opacity = Math.min(1, Math.max(0, (0.12 - el) / 0.25)) * (1 - 0.9 * k);
+  stars.scale.setScalar(camera.far * 0.6); stars.position.copy(camera.position);
+  if (S && S.matMap) { // foto sem sombreamento próprio: escurece à noite e esquenta no pôr do sol
+    const c = S.matMap.color; c.setScalar(P.bright * (0.16 + 0.84 * dayS));
+    c.r *= 1 + 0.12 * warm - 0.38 * (1 - dayS); c.g *= 1 - 0.08 * warm - 0.2 * (1 - dayS); c.b *= 1 - 0.2 * warm + 0.25 * (1 - dayS);
+  }
+  const lab = $('sHour'); if (lab) lab.textContent = String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.floor((h % 1) * 60)).padStart(2, '0');
+}
 function applyView() {
   if (S) { S.bmesh && (S.bmesh.visible = P.bld); S.outline && (S.outline.visible = P.outline); S.ovl.visible = P.roadsOv; }
-  const k = Math.min(1, P.I / 100);
-  const bg = new THREE.Color(0xb9cbe0).lerp(new THREE.Color(0x7d8b9c), k);
-  scene.background = bg;
-  scene.fog = new THREE.Fog(bg, (S?.R || 500) * 3, (S?.R || 500) * 14);
-  hemi.intensity = 1.5 - 0.25 * k; sun.intensity = 1.3 - 0.7 * k;
-  if (S && S.matMap) S.matMap.color.setScalar(P.bright);
+  applySky();
   if (S) { S.rmesh.material.opacity = P.V / 100; S.rmesh.visible = P.rain; S.wmat.normalScale.setScalar(0.35 + 0.9 * Math.min(1, P.I / 80)); S.rain.cfg.z0 = P.z0; }
 }
 function infoUpdate() {
@@ -1365,9 +1409,11 @@ function tabSection(id) { const d = document.createElement('div'); d.className =
     <label class="chk"><input type="checkbox" id="showRoads"> ruas e cursos d'água considerados</label>
     <label class="chk"><input type="checkbox" id="showBld"> volumes 3D das construções (só visual)</label>
     <label class="chk"><input type="checkbox" id="showRain" checked> gotas de chuva</label>
+    <label class="chk"><input type="checkbox" id="autoDay" checked> o dia passa junto com a simulação</label>
     <label class="chk"><input type="checkbox" id="showFlow" checked> linhas de fluxo da enxurrada</label>
     <label class="chk"><input type="checkbox" id="showTrail" checked> rastro do caminho da enxurrada</label></div>`;
   addCtl(t, { key: 'V', label: 'Visibilidade das gotas', min: 5, max: 100, step: 5, dec: 0, unit: () => '%' });
+  addCtl(t, { key: 'hour', label: 'Hora do dia (início)', min: 0, max: 24, step: 0.25, dec: 2, unit: () => 'h' });
   addCtl(t, { key: 'bright', label: 'Brilho da imagem', min: 0.7, max: 1.8, step: 0.05, dec: 2, unit: () => '×' });
 }
 const tabNames = [['rain', 'Chuva'], ['wind', 'Vento'], ['soil', 'Solo e água'], ['real', 'Tempo e previsão'], ['view', 'Visual']];
@@ -1383,6 +1429,7 @@ $('tabs').firstChild.classList.add('on');
 
 $('mode').onchange = (e) => { P.mode = e.target.value; if (S) { if (P.mode === 'map' && !S.matMap) { alert('Imagem de satélite indisponível para esta área.'); P.mode = 'hyp'; e.target.value = 'hyp'; } buildBase(); } };
 $('showWater').onchange = (e) => { P.water = e.target.checked; };
+$('autoDay').onchange = (e) => { P.autoDay = e.target.checked; };
 $('showRain').onchange = (e) => { P.rain = e.target.checked; applyView(); };
 $('showFlow').onchange = (e) => { P.flow = e.target.checked; };
 $('showTrail').onchange = (e) => { P.trail = e.target.checked; };
@@ -1615,11 +1662,12 @@ function tick() {
     $('sTime').textContent = fmt(S.simT); $('sAcc').textContent = S.acc.toFixed(1) + ' mm';
     $('sVel').textContent = S.maxV > 0.01 ? S.maxV.toFixed(1) + ' m/s (' + (S.maxV * 3.6).toFixed(0) + ' km/h)' : '–'; $('sMax').textContent = (S.maxD * 100).toFixed(1) + ' cm'; $('sArea').textContent = Math.round(S.area).toLocaleString('pt-BR') + ' m²';
   }
+  applySky();
   controls.update();
   renderer.render(scene, camera);
 }
 applyView(); applyWind(); show('setup'); tick();
-window.__core = { Terrain, Sim, RainField }; window.__ok = true;
+window.__core = { Terrain, Sim, RainField }; window.__P = P; window.__ok = true;
 </script>
 </body>
 </html>
