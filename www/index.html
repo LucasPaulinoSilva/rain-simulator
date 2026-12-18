@@ -188,6 +188,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
     <div class="mh"><span>Área &gt; 5 cm</span><b id="sArea">0 m²</b></div>
     <div><span>Vel. enxurrada</span><b id="sVel">–</b></div>
     <div class="mh"><span>Declividade média</span><b id="sSlope">–</b></div>
+    <div class="mh"><span>Queda das ruas</span><b id="sStreet">–</b></div>
   </div>
   <div id="topr">
     <button id="btnBack">← Trocar local</button>
@@ -260,7 +261,7 @@ class Terrain {
 
 const MAXSUB = 14;
 class Sim {
-  constructor(terrain, bH, bFrac, cover) {
+  constructor(terrain, bH, bFrac, cover, zStreet) {
     const N = terrain.N, n = N * N, R = terrain.R, dx = terrain.dx;
     this.t = terrain; this.N = N; this.dx = dx; this.R = R;
     this.bH = bH; this.frac = bFrac || bH.map((v) => (v > 0 ? 1 : 0));
@@ -269,6 +270,7 @@ class Sim {
     const OFF = [0, -0.4, 0, -0.8, -0.5]; // meio-fio (12 cm) e calha de canal (80 cm) rebaixam a superfície de escoamento
     this.zf = new Float32Array(n);
     for (let k = 0; k < n; k++) this.zf[k] = terrain.z[k] + OFF[this.cover[k]];
+    if (zStreet) for (let k = 0; k < n; k++) if (this.cover[k] === 1 && zStreet[k] === zStreet[k]) this.zf[k] = zStreet[k] + OFF[1]; // cota da rua = perfil longitudinal suavizado
     this.loss = new Float32Array(n); this.nC = new Float32Array(n);
     this.w = new Float32Array(n); this.w2 = new Float32Array(n);
     this.inside = new Uint8Array(n); this.block = new Uint8Array(n);
@@ -285,6 +287,29 @@ class Sim {
       const gy = (z[j1 * N + i] - z[j0 * N + i]) / ((j1 - j0) * dx);
       this.slope[k] = 100 * Math.hypot(gx, gy);
     }
+    // ---- escoamento só pelas vias: a água dos lotes/quintais/telhados é entregue à rua (ou canal/lago) mais próxima ----
+    this.house = this.block.slice();
+    this.streetOnly = false; this.tgt = new Int32Array(n).fill(-1); this.wl = new Float32Array(n);
+    {
+      const cov = this.cover, isC = (k) => this.inside[k] && !this.house[k] && (cov[k] === 1 || cov[k] === 3 || cov[k] === 4);
+      let nc = 0, ni = 0; for (let k = 0; k < n; k++) { if (this.inside[k]) ni++; if (isC(k)) nc++; }
+      if (nc >= 0.01 * ni) {
+        this.streetOnly = true;
+        const q = new Int32Array(n), dist = new Int16Array(n), maxD = Math.ceil(150 / dx); let qh = 0, qt = 0;
+        for (let k = 0; k < n; k++) if (isC(k)) { this.tgt[k] = k; q[qt++] = k; }
+        while (qh < qt) {
+          const k = q[qh++], i = k % N, j = (k - i) / N; if (dist[k] >= maxD) continue;
+          for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
+            const p = jj * N + ii; if (this.tgt[p] >= 0 || !this.inside[p] || this.house[p]) continue;
+            this.tgt[p] = this.tgt[k]; dist[p] = dist[k] + 1; q[qt++] = p;
+          }
+        }
+        const land = [];
+        for (let k = 0; k < n; k++) if (this.inside[k] && !this.house[k] && !isC(k)) { this.block[k] = 1; if (this.tgt[k] >= 0) land.push(k); }
+        this.land = Uint32Array.from(land);
+      }
+    }
     for (let k = 0; k < n; k++) if (this.inside[k] && !this.block[k]) act.push(k);
     this.active = Uint32Array.from(act);
     this.iso = new Uint8Array(n);
@@ -294,7 +319,7 @@ class Sim {
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const k = j * N + i;
       if (!(this.inside[k] && this.frac[k] > 0)) continue;
-      if (!this.block[k]) { this.drain[k] = k; continue; } // célula parcialmente coberta: a água cai ali mesmo
+      if (!this.house[k]) { this.drain[k] = k; continue; } // célula parcialmente coberta: a água cai ali mesmo
       for (let r = 1; r <= 10 && this.drain[k] < 0; r++) {
         let best = -1, bs = Infinity;
         for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
@@ -302,7 +327,7 @@ class Sim {
           const ii = i + di, jj = j + dj;
           if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
           const q = jj * N + ii;
-          if (!(this.inside[q] && !this.block[q])) continue;
+          if (!(this.inside[q] && !this.house[q])) continue;
           const sc = z[q] + (this.cover[q] === 1 ? -0.5 : 0) + 0.02 * Math.hypot(di, dj) + ((k * 2654435761 + q * 40503) % 97) * 1e-4; // rua é preferida; desempate pseudo-aleatório espalha a saída
           if (sc < bs) { bs = sc; best = q; }
         }
@@ -369,7 +394,7 @@ class Sim {
     }
     this.active = Uint32Array.from(act); this.ev++;
   }
-  reset() { this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
+  reset() { this.wl.fill(0); this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
   // velocidade (bilinear) no ponto (x,y) do mundo
   vel(x, y, out) {
     const N = this.N, f = (v) => Math.min(Math.max((v + this.R) / this.dx, 0), N - 1.001);
@@ -402,8 +427,18 @@ class Sim {
     const act = this.active;
     const fr = this.frac, rc = this.roofCells;
     for (let a = 0; a < act.length; a++) { const k = act[a]; w[k] += rain * (1 - fr[k]); }
-    // chuva que cai sobre telhados (cobertura parcial ou total da célula) escorre para o terreno livre mais baixo ao redor
-    for (let a = 0; a < rc.length; a++) { const k = rc[a]; w[this.drain[k]] += rain * fr[k]; }
+    if (this.streetOnly) {
+      // lotes/quintais/verde: chuva líquida (após infiltração) escoa em ~4 min até a rua mais próxima; nada corre sobre o lote
+      const land = this.land, wl = this.wl, tg = this.tgt, rel = Math.min(1, dtSim / 240);
+      for (let a = 0; a < land.length; a++) {
+        const k = land[a]; wl[k] += Math.max(0, rain * (1 - fr[k]) - loss[k] * lossK);
+        const o = wl[k] * rel; wl[k] -= o; w[tg[k]] += o;
+      }
+      for (let a = 0; a < rc.length; a++) { const k = rc[a], t = tg[this.drain[k]]; if (t >= 0) w[t] += rain * fr[k]; }
+    } else {
+      // chuva que cai sobre telhados (cobertura parcial ou total da célula) escorre para o terreno livre mais baixo ao redor
+      for (let a = 0; a < rc.length; a++) { const k = rc[a]; w[this.drain[k]] += rain * fr[k]; }
+    }
     for (let a = 0; a < act.length; a++) { const k = act[a]; w[k] = Math.max(0, w[k] - loss[k] * lossK); }
     // ---- hidrodinâmica: formulação inercial (Bates et al. 2010, LISFLOOD-FP) com atrito de Manning semi-implícito ----
     // a água ganha quantidade de movimento (acelera ladeira abaixo, forma correntes nas ruas, represa em obstáculos);
@@ -482,6 +517,35 @@ class Sim {
     const j = Math.min(N - 1, Math.max(0, Math.round((y + this.R) / this.dx)));
     return this.surf[j * N + i];
   }
+}
+
+// Perfil longitudinal das ruas: amostra a elevação ao longo do eixo de cada via e suaviza (média móvel ~60 m), porque o MDE de 10–30 m
+// tem ruído de poucos metros e a direção da enxurrada na rua depende da queda ao longo dela. Cada célula de rua recebe a cota do perfil.
+function streetProfile(roads, terrain, N, R, dx) {
+  const sum = new Float32Array(N * N), cnt = new Float32Array(N * N); let slS = 0, slL = 0;
+  for (const rd of roads) {
+    const P0 = rd.pts; if (P0.length < 2) continue;
+    const xs = [], zs = []; let carry = 0;
+    for (let i = 0; i < P0.length - 1; i++) {
+      const [ax, az] = P0[i], [bx, bz] = P0[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 1e-6) continue;
+      for (let d = carry; d < L; d += dx) { xs.push(ax + (bx - ax) * d / L); zs.push(az + (bz - az) * d / L); carry = d + dx - L; }
+    }
+    const m = xs.length; if (m < 2) continue;
+    const e = new Float32Array(m); for (let i = 0; i < m; i++) e[i] = terrain.zAt(xs[i], zs[i]);
+    const hw = Math.max(2, Math.round(30 / dx)), sm = new Float32Array(m);
+    for (let i = 0; i < m; i++) { let a = 0, c = 0; for (let q = Math.max(0, i - hw); q <= Math.min(m - 1, i + hw); q++) { a += e[q]; c++; } sm[i] = a / c; }
+    for (let i = 1; i < m; i++) { slS += Math.abs(sm[i] - sm[i - 1]); slL += dx; }
+    const rad = Math.max(rd.w / 2, dx * 0.8);
+    for (let i = 0; i < m; i++) {
+      const ci = Math.round((xs[i] + R) / dx), cj = Math.round((zs[i] + R) / dx), r = Math.ceil(rad / dx);
+      for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+        const ii = ci + di, jj = cj + dj; if (ii < 0 || jj < 0 || ii >= N || jj >= N || Math.hypot(di, dj) * dx > rad) continue;
+        sum[jj * N + ii] += sm[i]; cnt[jj * N + ii]++;
+      }
+    }
+  }
+  const z = new Float32Array(N * N).fill(NaN); for (let k = 0; k < N * N; k++) if (cnt[k] > 0) z[k] = sum[k] / cnt[k];
+  return { z, slope: slL ? 100 * slS / slL : 0 };
 }
 
 // Rasteriza ruas, cursos d'água, corpos d'água e áreas verdes na grade (prioridade: verde < rua < lago < canal).
@@ -936,7 +1000,8 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
       for (const q of [k - 1, k + 1, k - N, k + N]) if (src[q] >= 0.5) { bFrac[k] = 0.3; bH[k] = Math.max(bH[k], hh[q]); break; }
     }
   }
-  const sim = new Sim(terrain, bH, bFrac, cover);
+  const sprof = streetProfile(osm.roads, terrain, N, R, dx);
+  const sim = new Sim(terrain, bH, bFrac, cover, sprof.z);
   let covered = 0, tot = 0; for (let k = 0; k < n; k++) if (sim.inside[k]) { tot++; covered += bFrac[k]; }
   const coverPct = tot ? 100 * covered / tot : 0;
   const cc = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) if (sim.inside[k]) cc[cover[k]]++;
@@ -1044,7 +1109,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
 
   S = { lat0, lng0, R, N, dx, terrain, sim, zr, zmin, H, vf, tmesh, wmesh, wmat, wnorm, trail, tracers, fmesh, fpos, fcol, matCol, matMap, bmesh: null, outline, ovl, blds, img, coverPct, cc, rmesh, ra, rain, arrow, rainVF: vf, base: new Float32Array(n * 3), simT: 0, acc: 0, maxD: 0, area: 0, res: elev.res, elevZ: elev.z, nb: blds.length, frame: 0 };
   let ssum = 0, sc = 0; for (const a of sim.active) { ssum += sim.slope[a]; sc++; }
-  S.avgSlope = sc ? ssum / sc : 0;
+  S.avgSlope = sc ? ssum / sc : 0; S.streetSlope = sprof.slope;
   if (!matMap && P.mode === 'map') { P.mode = 'hyp'; $('mode').value = 'hyp'; }
   S.ou1 = 0; S.ou2 = 0; S.clock = 0; S.real = null;
   S.edits = []; try { S.edits = JSON.parse(localStorage.getItem(edKey()) || '[]'); } catch (e) {}
@@ -1063,7 +1128,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   camera.far = R * 40; controls.minDistance = 5; controls.maxDistance = R * 8; camera.updateProjectionMatrix();
   camera.position.set(d * 0.2, zr * 2 + R * 0.9, d * 1.1); controls.target.set(0, zr * 0.3, 0); controls.update();
   $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
-  $('sSlope').textContent = S.avgSlope.toFixed(1) + '%';
+  $('sSlope').textContent = S.avgSlope.toFixed(1) + '%'; $('sStreet').textContent = S.streetSlope > 0 ? S.streetSlope.toFixed(1) + '%' : '–';
 }
 
 function buildBuildingMesh() {
