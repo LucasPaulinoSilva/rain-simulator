@@ -186,6 +186,12 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);flex:0 0 aut
   #setupbar{padding:12px 14px calc(12px + env(safe-area-inset-bottom))}
 }
 
+#hzLegend{left:8px;bottom:calc(12px + env(safe-area-inset-bottom));padding:8px 10px;font-size:12px;z-index:4}
+#hzLegend b{display:block;margin-bottom:4px;font-weight:600}
+#hzLegend div{display:flex;align-items:center;gap:8px;color:var(--mut);padding:1px 0}
+#hzLegend i{width:14px;height:14px;border-radius:3px;display:inline-block}
+@media(min-width:900px){#hzLegend{bottom:12px}}
+#view3d:has(#panel:not(.hidden)) #hzLegend{display:none!important}
 /* editor (oculto) */
 #editbar{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));padding:10px 12px;z-index:6;display:grid;gap:8px}
 .etools{display:flex;gap:6px;flex-wrap:wrap}
@@ -252,6 +258,7 @@ setTimeout(function(){if(!window.__ok){document.getElementById('bootMsg').textCo
     </div>
     <label class="small elbl">Capacidade do bueiro <input type="number" class="num" id="drainLs" value="60" min="5" max="500" step="5"> L/s</label>
   </div>
+  <div class="card" id="hzLegend" style="display:none"><b>Risco de alagamento</b><div><i style="background:#ffe600"></i>5–15 cm · atenção</div><div><i style="background:#ff8000"></i>15–30 cm · alto</div><div><i style="background:#ef2020"></i>&gt; 30 cm · crítico</div></div>
   <button id="toggle">Controles</button>
   <div class="card" id="panel"><button class="close" id="btnClosePanel" aria-label="Fechar">×</button>
     <div id="tabs"></div>
@@ -335,6 +342,19 @@ class Sim {
     }
     // ---- escoamento só pelas vias: a água dos lotes/quintais/telhados é entregue à rua (ou canal/lago) mais próxima ----
     this.house = this.block.slice();
+    // células "elegíveis" para apontar alagamento: ruas sempre; demais só onde não há aglomerado de casas ao redor (quintais entre casas não contam)
+    {
+      const r = Math.max(2, Math.round(8 / dx)), M = N + 1, ii = new Int32Array(M * M);
+      for (let j = 0; j < N; j++) { let row = 0; for (let i = 0; i < N; i++) { row += this.house[j * N + i]; ii[(j + 1) * M + i + 1] = ii[j * M + i + 1] + row; } }
+      this.hzOk = new Uint8Array(n);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const k = j * N + i; if (!this.inside[k] || this.house[k] || this.cover[k] >= 3) continue;
+        if (this.cover[k] === 1) { this.hzOk[k] = 1; continue; }
+        const i0 = Math.max(0, i - r), i1 = Math.min(N - 1, i + r), j0 = Math.max(0, j - r), j1 = Math.min(N - 1, j + r);
+        const c = ii[(j1 + 1) * M + i1 + 1] - ii[j0 * M + i1 + 1] - ii[(j1 + 1) * M + i0] + ii[j0 * M + i0];
+        if (c / ((i1 - i0 + 1) * (j1 - j0 + 1)) < 0.3) this.hzOk[k] = 1;
+      }
+    }
     this.streetOnly = false; this.tgt = new Int32Array(n).fill(-1); this.wl = new Float32Array(n);
     {
       const cov = this.cover, isC = (k) => this.inside[k] && !this.house[k] && (cov[k] === 1 || cov[k] === 3 || cov[k] === 4);
@@ -736,17 +756,18 @@ function rampColor(v, stops) {
 function findHotspots(sim, thr = 0.05, maxN = 8) {
   const N = sim.N, n = N * N, dx = sim.dx, lab = new Int32Array(n), out = [], st = [];
   for (let k0 = 0; k0 < n; k0++) {
-    if (lab[k0] || !sim.inside[k0] || sim.house[k0] || sim.cover[k0] >= 3 || sim.hm[k0] < thr) continue;
+    if (lab[k0] || !sim.hzOk[k0] || sim.hm[k0] < thr) continue;
     const id = out.length + 1; let cnt = 0, sum = 0, mx = 0, km = k0, nStreet = 0; st.length = 0; st.push(k0); lab[k0] = id;
     while (st.length) {
       const k = st.pop(), i = k % N, j = (k - i) / N; cnt++; sum += sim.hm[k]; if (sim.cover[k] === 1) nStreet++;
       if (sim.hm[k] > mx) { mx = sim.hm[k]; km = k; }
       for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
         const ii = i + di, jj = j + dj; if ((!di && !dj) || ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
-        const p = jj * N + ii; if (lab[p] || !sim.inside[p] || sim.house[p] || sim.cover[p] >= 3 || sim.hm[p] < thr) continue;
+        const p = jj * N + ii; if (lab[p] || !sim.hzOk[p] || sim.hm[p] < thr) continue;
         lab[p] = id; st.push(p);
       }
     }
+    if (cnt * dx * dx < 25) continue;
     out.push({ k: km, max: mx, mean: sum / cnt, area: cnt * dx * dx, street: nStreet / cnt > 0.5 });
   }
   out.sort((a, b) => b.max * Math.sqrt(b.area) - a.max * Math.sqrt(a.area));
@@ -1399,7 +1420,7 @@ const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t
 function paintWater() {
   const { sim } = S, n = sim.N * sim.N, wc = S.wmesh.geometry.attributes.color.array, tc = S.trail.geometry.attributes.color.array;
   const w = sim.w, vx = sim.vx, vz = sim.vz, acc = sim.acc;
-  const hc = S.hz.geometry.attributes.color.array, hm = sim.hm; S.hz.visible = P.hz;
+  const hc = S.hz.geometry.attributes.color.array, hm = sim.hm; S.hz.visible = P.hz; $('hzLegend').style.display = P.hz ? '' : 'none';
   let maxD = 0, cnt = 0, maxV = 0, accMax = 0;
   for (let k = 0; k < n; k++) if (acc[k] > accMax) accMax = acc[k];
   for (let k = 0; k < n; k++) {
@@ -1411,9 +1432,11 @@ function paintWater() {
     wc[k * 4] = r0 + (0.43 - r0) * sed; wc[k * 4 + 1] = g0 + (0.31 - g0) * sed; wc[k * 4 + 2] = b0 + (0.2 - b0) * sed;
     wc[k * 4 + 3] = Math.min(0.92, a * 0.85 + 0.12 * sed * a);
     if (P.hz) {
-      const m = hm[k], cv = sim.cover[k];
-      if (m < 0.03 || cv >= 3 || sim.house[k]) hc[k * 4 + 3] = 0;
-      else { const u = Math.min(1, Math.max(0, (m - 0.03) / 0.37)); hc[k * 4] = 1; hc[k * 4 + 1] = 0.85 - 0.8 * u; hc[k * 4 + 2] = 0.1 * (1 - u); hc[k * 4 + 3] = 0.45 + 0.35 * u; }
+      const m = hm[k];
+      if (m < 0.05 || !sim.hzOk[k]) hc[k * 4 + 3] = 0;
+      else if (m < 0.15) { hc[k * 4] = 1; hc[k * 4 + 1] = 0.9; hc[k * 4 + 2] = 0; hc[k * 4 + 3] = 0.75; }        // amarelo: atenção
+      else if (m < 0.30) { hc[k * 4] = 1; hc[k * 4 + 1] = 0.5; hc[k * 4 + 2] = 0; hc[k * 4 + 3] = 0.8; }         // laranja: alto
+      else { hc[k * 4] = 0.95; hc[k * 4 + 1] = 0.08; hc[k * 4 + 2] = 0.08; hc[k * 4 + 3] = 0.85; }               // vermelho: crítico
     }
     tc[k * 4 + 3] = accMax > 1e-6 ? smooth(0.02, 0.4, Math.sqrt(acc[k] / accMax)) * 0.55 : 0;
   }
@@ -1640,7 +1663,7 @@ autoSoil.tok = 0;
 // Aba Alagamentos
 {
   const t = tabSection('flood'); t.style.display = 'none';
-  t.innerHTML = `<div class="note" style="grid-column:1/-1">Roda a chuva configurada nas outras abas (intensidade, solo, impermeabilização) por um tempo, sem esperar, e marca onde a água se acumula mais: <b>amarelo</b> até ~10 cm, <b>laranja</b> até ~25 cm, <b>vermelho</b> acima de ~35 cm. Casas, canais e lagos não entram na conta.</div>
+  t.innerHTML = `<div class="note" style="grid-column:1/-1">Roda a chuva configurada nas outras abas (intensidade, solo, impermeabilização) por um tempo, sem esperar, e marca onde a água se acumula mais: <b>amarelo</b> de 5 a 15 cm (atenção), <b>laranja</b> de 15 a 30 cm (alto), <b>vermelho</b> acima de 30 cm (crítico). Casas, canais, lagos e quintais cercados de casas não entram na conta.</div>
     <div><div class="lbl"><span>Duração da chuva</span></div><select id="hzDur"><option value="30">30 minutos</option><option value="60" selected>1 hora</option><option value="120">2 horas</option><option value="180">3 horas</option></select></div>
     <button class="primary" id="hzRun">Analisar alagamentos</button>
     <label class="chk"><input type="checkbox" id="showHz" checked> mapa de alagamento e marcadores</label>
@@ -1713,8 +1736,8 @@ function pinTex(txt, col) {
   g.fillStyle = '#fff'; g.font = 'bold 26px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 80, 27);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-const hzCol = (m) => m >= 0.3 ? '#ef4444' : m >= 0.15 ? '#f59e0b' : '#facc15';
-const hzLvl = (m) => m >= 0.3 ? 'crítico' : m >= 0.15 ? 'alto' : m >= 0.08 ? 'médio' : 'baixo';
+const hzCol = (m) => m >= 0.3 ? '#ef2020' : m >= 0.15 ? '#ff8000' : '#ffe600';
+const hzLvl = (m) => m >= 0.3 ? 'crítico' : m >= 0.15 ? 'alto' : 'atenção';
 function refreshHotspots() {
   if (!S) return;
   S.hotspots = findHotspots(S.sim, 0.05, 8);
