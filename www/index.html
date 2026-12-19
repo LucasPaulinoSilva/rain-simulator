@@ -436,10 +436,19 @@ class Sim {
     }
     for (let k = 0; k < n; k++) if (this.inside[k] && !block[k] && !done[k]) this.iso[k] = 1; // pátio cercado: a água se infiltra/some (não existe saída)
   }
+  // bueiros/bocas de lobo mapeados no OpenStreetMap: cada um escoa `ls` L/s da célula onde está (~capacidade típica de uma boca de lobo)
+  setOsmDrains(list, ls = 30) { this.osmDrains = list || []; this.osmLs = ls; this.putOsmDrains(); }
+  putOsmDrains() {
+    if (!this.osmDrains) return; const N = this.N, dx = this.dx, R = this.R;
+    for (const p of this.osmDrains) {
+      const i = Math.round((p[0] + R) / dx), j = Math.round((p[1] + R) / dx);
+      if (i >= 0 && j >= 0 && i < N && j < N && this.inside[j * N + i] && !this.house[j * N + i]) this.sink[j * N + i] = Math.max(this.sink[j * N + i], (this.osmLs / 1000) / (dx * dx) * 3.6e6);
+    }
+  }
   // edições manuais: 'h' casa (bloco ~9 m), 'w' muro (linha), 'd' bueiro/boca de lobo (capacidade em L/s)
   applyEdits(list, drainLs) {
     const N = this.N, dx = this.dx, R = this.R, n = N * N;
-    this.block.set(this.block0); this.sink.fill(0);
+    this.block.set(this.block0); this.sink.fill(0); this.putOsmDrains();
     const setB = (i, j) => { if (i >= 0 && j >= 0 && i < N && j < N && this.inside[j * N + i]) this.block[j * N + i] = 1; };
     for (const e of list) {
       if (e.t === 'h') {
@@ -1050,9 +1059,9 @@ async function fetchOSM(lat0, lng0, R) {
   const { mLat, mLng } = metersPerDeg(lat0);
   const s = lat0 - R * 1.05 / mLat, n = lat0 + R * 1.05 / mLat, w = lng0 - R * 1.05 / mLng, e = lng0 + R * 1.05 / mLng;
   const bb = `${s},${w},${n},${e}`;
-  const q = `[out:json][timeout:30][maxsize:268435456];(way["building"](${bb});relation["building"](${bb});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|track)(_link)?$"](${bb});way["waterway"~"^(river|stream|canal|drain|ditch)$"](${bb});way["natural"~"^(water|wood|scrub|grassland|heath)$"](${bb});relation["natural"="water"](${bb});way["leisure"~"^(park|garden|pitch|playground|recreation_ground|golf_course)$"](${bb});way["landuse"~"^(grass|forest|meadow|recreation_ground|cemetery|village_green|orchard|vineyard|farmland|allotments)$"](${bb}););out geom;`;
+  const q = `[out:json][timeout:30][maxsize:268435456];(way["building"](${bb});relation["building"](${bb});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|track)(_link)?$"](${bb});way["waterway"~"^(river|stream|canal|drain|ditch)$"](${bb});way["natural"~"^(water|wood|scrub|grassland|heath)$"](${bb});relation["natural"="water"](${bb});way["leisure"~"^(park|garden|pitch|playground|recreation_ground|golf_course)$"](${bb});way["landuse"~"^(grass|forest|meadow|recreation_ground|cemetery|village_green|orchard|vineyard|farmland|allotments)$"](${bb});node["manhole"="drain"](${bb});node["man_made"="storm_drain"](${bb});node["inlet"~"^(grate|kerb_grate|kerb_opening)$"](${bb}););out geom;`;
   const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.openstreetmap.fr/api/interpreter'];
-  const ckey = 'osm1:' + lat0.toFixed(4) + ',' + lng0.toFixed(4) + ',' + Math.round(R);
+  const ckey = 'osm2:' + lat0.toFixed(4) + ',' + lng0.toFixed(4) + ',' + Math.round(R);
   try { const c = localStorage.getItem(ckey); if (c) return JSON.parse(c); } catch (e) {}
   let lastErr;
   const tries = []; for (let rd = 0; rd < 3; rd++) for (const h of hosts) tries.push([h, rd]);
@@ -1065,7 +1074,7 @@ async function fetchOSM(lat0, lng0, R) {
       clearTimeout(to);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
-      const blds = [], roads = [], waters = [], lakes = [], greens = [];
+      const blds = [], roads = [], waters = [], lakes = [], greens = [], drains = [];
       const loc = (g) => g.map((p) => [(p.lon - lng0) * mLng, (lat0 - p.lat) * mLat]);
       const closed = (pts) => pts.length >= 4 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1];
       const geoms = (el) => {
@@ -1076,6 +1085,7 @@ async function fetchOSM(lat0, lng0, R) {
       };
       for (const el of j.elements) {
         const t = el.tags || {};
+        if (el.type === 'node' && (t.manhole === 'drain' || t.man_made === 'storm_drain' || t.inlet)) { const p = [(el.lon - lng0) * mLng, (lat0 - el.lat) * mLat]; if (p[0] * p[0] + p[1] * p[1] <= R * R) drains.push(p); continue; }
         if (t.building) {
           let hgt = parseFloat(t.height);
           if (!(hgt > 0)) hgt = parseFloat(t['building:levels']) * 3.2;
@@ -1100,7 +1110,7 @@ async function fetchOSM(lat0, lng0, R) {
         }
       }
       blds.sort((a, b) => (a.cx * a.cx + a.cy * a.cy) - (b.cx * b.cx + b.cy * b.cy));
-      const res = { blds: blds.slice(0, 8000), roads: roads.slice(0, 12000), waters, lakes, greens };
+      const res = { blds: blds.slice(0, 8000), roads: roads.slice(0, 12000), waters, lakes, greens, drains: drains.slice(0, 3000) };
       try { localStorage.setItem(ckey, JSON.stringify(res)); } catch (e) {}
       return res;
     } catch (err) { lastErr = err; console.warn('Overpass falhou em', h, err); }
@@ -1243,6 +1253,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   }
   const sprof = streetProfile(osm.roads, terrain, N, R, dx);
   const sim = new Sim(terrain, bH, bFrac, cover, sprof.z, true);
+  sim.setOsmDrains(osm.drains || [], 30);
   let covered = 0, tot = 0; for (let k = 0; k < n; k++) if (sim.inside[k]) { tot++; covered += bFrac[k]; }
   const coverPct = tot ? 100 * covered / tot : 0;
   const cc = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) if (sim.inside[k]) cc[cover[k]]++;
@@ -1376,7 +1387,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   S.camPos = new THREE.Vector3(d * 0.2, zr * 2 + R * 0.9, d * 1.1); S.camTarget = new THREE.Vector3(0, zr * 0.3, 0);
   camera.far = R * 40; controls.minDistance = 5; controls.maxDistance = R * 8; camera.updateProjectionMatrix();
   camera.position.set(d * 0.2, zr * 2 + R * 0.9, d * 1.1); controls.target.set(0, zr * 0.3, 0); controls.update();
-  $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length}${osm.vida ? ' (Google/Microsoft/OSM)' : ''} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
+  $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length}${osm.vida ? ' (Google/Microsoft/OSM)' : ''} · bueiros mapeados no OSM: ${(osm.drains || []).length} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
   $('sSlope').textContent = S.avgSlope.toFixed(1) + '%'; $('sStreet').textContent = S.streetSlope > 0 ? S.streetSlope.toFixed(1) + '%' : '–';
 }
 
