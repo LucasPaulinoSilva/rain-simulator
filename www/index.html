@@ -823,6 +823,141 @@ async function fetchImagery(lat0, lng0, R) {
 const HW = { motorway: 22, trunk: 18, primary: 16, secondary: 14, tertiary: 12, unclassified: 9, residential: 9, living_street: 7, service: 5, pedestrian: 5, track: 3 };
 const WW = { river: 15, canal: 10, stream: 3, drain: 2, ditch: 2 };
 const GREEN = { leisure: ['park', 'garden', 'pitch', 'playground', 'recreation_ground', 'golf_course'], landuse: ['grass', 'forest', 'meadow', 'recreation_ground', 'cemetery', 'village_green', 'orchard', 'vineyard', 'farmland', 'allotments'], natural: ['wood', 'scrub', 'grassland', 'heath'] };
+// ---------- construções do Google + Microsoft + OSM (VIDA) via PMTiles, lido direto por HTTP Range ----------
+const PM_VIDA_BR = 'https://data.source.coop/vida/google-microsoft-osm-open-buildings/pmtiles/by_country/country_iso=BRA/BRA.pmtiles';
+const PM_VIDA_GLOBAL = 'https://data.source.coop/vida/google-microsoft-osm-open-buildings/pmtiles/goog_msft_osm.pmtiles';
+async function gunzipBytes(u8) {
+  const s = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+function pmTileId(z, x, y) {
+  let acc = 0; for (let t = 0; t < z; t++) acc += Math.pow(4, t);
+  let n = Math.pow(2, z), rx, ry, d = 0, X = x, Y = y;
+  for (let s = n / 2; s >= 1; s = Math.floor(s / 2)) {
+    rx = (X & s) > 0 ? 1 : 0; ry = (Y & s) > 0 ? 1 : 0; d += s * s * ((3 * rx) ^ ry);
+    if (ry === 0) { if (rx === 1) { X = s - 1 - X; Y = s - 1 - Y; } const t = X; X = Y; Y = t; }
+  }
+  return acc + d;
+}
+function pmVarint(b, p) { let r = 0, m = 1, c; do { c = b[p.i++]; r += (c & 127) * m; m *= 128; } while (c & 128); return r; }
+function pmParseDir(b) {
+  const p = { i: 0 }, n = pmVarint(b, p), e = new Array(n); let last = 0;
+  for (let i = 0; i < n; i++) { last += pmVarint(b, p); e[i] = { id: last, run: 0, len: 0, off: 0 }; }
+  for (let i = 0; i < n; i++) e[i].run = pmVarint(b, p);
+  for (let i = 0; i < n; i++) e[i].len = pmVarint(b, p);
+  for (let i = 0; i < n; i++) { const v = pmVarint(b, p); e[i].off = v === 0 && i > 0 ? e[i - 1].off + e[i - 1].len : v - 1; }
+  return e;
+}
+class PMLite {
+  constructor(url) { this.url = url; this.dirs = new Map(); }
+  async range(off, len) {
+    const r = await fetch(this.url, { headers: { Range: `bytes=${off}-${off + len - 1}` } });
+    if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  async init() {
+    const b = await this.range(0, 16384), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (String.fromCharCode(...b.slice(0, 7)) !== 'PMTiles' || b[7] !== 3) throw new Error('arquivo PMTiles inválido');
+    const u64 = (o) => dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 4294967296;
+    this.h = { rootOff: u64(8), rootLen: u64(16), leafOff: u64(40), tileOff: u64(56), icomp: b[97], tcomp: b[98], minZ: b[100], maxZ: b[101] };
+    this.root = await this.dir(this.h.rootOff, this.h.rootLen, b);
+  }
+  async dir(off, len, pre) {
+    const key = off + ':' + len; if (this.dirs.has(key)) return this.dirs.get(key);
+    let raw = pre && off + len <= pre.length ? pre.slice(off, off + len) : await this.range(off, len);
+    if (this.h.icomp === 2) raw = await gunzipBytes(raw);
+    const d = pmParseDir(raw); this.dirs.set(key, d); return d;
+  }
+  async tile(z, x, y) {
+    const id = pmTileId(z, x, y); let ents = this.root;
+    for (let depth = 0; depth < 4; depth++) {
+      let lo = 0, hi = ents.length - 1, f = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (ents[m].id <= id) { f = m; lo = m + 1; } else hi = m - 1; }
+      if (f < 0) return null; const e = ents[f];
+      if (e.run > 0) { if (id >= e.id + e.run) return null; let t = await this.range(this.h.tileOff + e.off, e.len); if (this.h.tcomp === 2) t = await gunzipBytes(t); return t; }
+      ents = await this.dir(this.h.leafOff + e.off, e.len, null);
+    }
+    return null;
+  }
+}
+// decodificador mínimo de Mapbox Vector Tile (só polígonos)
+function mvtPolys(buf, onPoly) {
+  const rv = (p) => pmVarint(buf, p), p0 = { i: 0 };
+  const skip = (p, w) => { if (w === 0) rv(p); else if (w === 1) p.i += 8; else if (w === 2) p.i += rv(p); else if (w === 5) p.i += 4; };
+  while (p0.i < buf.length) {
+    const tag = rv(p0), f = tag >> 3, w = tag & 7;
+    if (f !== 3 || w !== 2) { skip(p0, w); continue; }
+    const len = rv(p0), end = p0.i + len, keys = [], vals = [], feats = []; let ext = 4096;
+    while (p0.i < end) {
+      const t = rv(p0), ff = t >> 3, ww = t & 7;
+      if (ww === 2) {
+        const l = rv(p0), s = p0.i, e = s + l; p0.i = e;
+        if (ff === 2) feats.push([s, e]);
+        else if (ff === 3) keys.push(new TextDecoder().decode(buf.subarray(s, e)));
+        else if (ff === 4) { const q = { i: s }; let v = null; while (q.i < e) { const tt = rv(q), f2 = tt >> 3, w2 = tt & 7; if (f2 === 1) { const l2 = rv(q); v = new TextDecoder().decode(buf.subarray(q.i, q.i + l2)); q.i += l2; } else if (f2 === 2) { v = new DataView(buf.buffer, buf.byteOffset + q.i, 4).getFloat32(0, true); q.i += 4; } else if (f2 === 3) { v = new DataView(buf.buffer, buf.byteOffset + q.i, 8).getFloat64(0, true); q.i += 8; } else { v = rv(q); } } vals.push(v); }
+      } else if (ff === 5 && ww === 0) ext = rv(p0); else skip(p0, ww);
+    }
+    for (const [s, e] of feats) {
+      const q = { i: s }; let type = 0, tags = [], g = null;
+      while (q.i < e) {
+        const t = rv(q), ff = t >> 3, ww = t & 7;
+        if (ff === 3 && ww === 0) type = rv(q);
+        else if (ff === 2 && ww === 2) { const l = rv(q), te = q.i + l; while (q.i < te) tags.push(rv(q)); }
+        else if (ff === 4 && ww === 2) { const l = rv(q), ge = q.i + l; g = []; while (q.i < ge) g.push(rv(q)); }
+        else skip(q, ww);
+      }
+      if (type !== 3 || !g) continue;
+      const props = {}; for (let i = 0; i + 1 < tags.length; i += 2) props[keys[tags[i]]] = vals[tags[i + 1]];
+      const rings = []; let cur = null, x = 0, y = 0, i = 0;
+      while (i < g.length) {
+        const ci = g[i++], cmd = ci & 7, cnt = ci >> 3;
+        for (let k = 0; k < cnt; k++) {
+          if (cmd === 7) { if (cur) { rings.push(cur); cur = null; } continue; }
+          const dx = g[i++], dy = g[i++]; x += (dx >>> 1) ^ -(dx & 1); y += (dy >>> 1) ^ -(dy & 1);
+          if (cmd === 1) { if (cur) rings.push(cur); cur = []; }
+          cur.push([x, y]);
+        }
+      }
+      if (cur) rings.push(cur);
+      const area = (r) => { let a = 0; for (let k = 0; k < r.length; k++) { const A = r[k], B = r[(k + 1) % r.length]; a += A[0] * B[1] - B[0] * A[1]; } return a / 2; };
+      let sign = 0;
+      for (const r of rings) { if (r.length < 3) continue; const a = area(r); if (!sign) sign = Math.sign(a) || 1; if (Math.sign(a) === sign) onPoly(r, props, ext); } // anéis de furo (sinal oposto) são ignorados
+    }
+    p0.i = end;
+  }
+}
+// baixa os prédios do círculo (lat0,lng0,R) e devolve no mesmo formato do OSM: {pts:[[leste_m, sul_m]...], h, cx, cy}
+async function fetchVida(lat0, lng0, R) {
+  const { mLat, mLng } = metersPerDeg(lat0);
+  const inBR = lat0 > -34 && lat0 < 6 && lng0 > -74 && lng0 < -34;
+  const pm = new PMLite(inBR ? PM_VIDA_BR : PM_VIDA_GLOBAL); await pm.init();
+  const z = Math.min(15, pm.h.maxZ), n = Math.pow(2, z);
+  const tx = (lng) => (lng + 180) / 360 * n, ty = (lat) => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * n;
+  const dLat = R * 1.03 / mLat, dLng = R * 1.03 / mLng;
+  const x0 = Math.floor(tx(lng0 - dLng)), x1 = Math.floor(tx(lng0 + dLng)), y0 = Math.floor(ty(lat0 + dLat)), y1 = Math.floor(ty(lat0 - dLat));
+  const jobs = []; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) jobs.push([x, y]);
+  if (jobs.length > 16) throw new Error('área grande demais');
+  const out = [];
+  const tiles = await Promise.all(jobs.map(([x, y]) => pm.tile(z, x, y).then((b) => [x, y, b])));
+  for (const [x, y, b] of tiles) {
+    if (!b) continue;
+    mvtPolys(b, (ring, props, ext) => {
+      if (props.confidence != null && props.confidence < 0.6) return;     // detecções fracas do modelo do Google
+      const pts = [];
+      for (const [px, py] of ring) {
+        const lng = ((x + px / ext) / n) * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py / ext) / n))) * 180 / Math.PI;
+        pts.push([(lng - lng0) * mLng, (lat0 - lat) * mLat]);
+      }
+      let cx = 0, cy = 0; for (const p of pts) { cx += p[0]; cy += p[1]; } cx /= pts.length; cy /= pts.length;
+      if (cx * cx + cy * cy > R * R) return;
+      let ar = 0; for (let k = 0; k < pts.length; k++) { const A = pts[k], B = pts[(k + 1) % pts.length]; ar += A[0] * B[1] - B[0] * A[1]; }
+      if (Math.abs(ar) / 2 < 8) return;                                     // < 8 m²: ruído
+      out.push({ pts, h: 6, cx, cy, src: props.bf_source });
+    });
+  }
+  return out;
+}
+
 async function fetchOSM(lat0, lng0, R) {
   const { mLat, mLng } = metersPerDeg(lat0);
   const s = lat0 - R * 1.05 / mLat, n = lat0 + R * 1.05 / mLat, w = lng0 - R * 1.05 / mLng, e = lng0 + R * 1.05 / mLng;
@@ -1010,7 +1145,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
     }
   }
   const cover = rasterizeCover(N, R, dx, osm);
-  const roofsDet = detectRoofs(img, lat0, lng0, N, R, dx, mLat, mLng, bFrac, bH, cover);
+  const roofsDet = osm.vida ? 0 : detectRoofs(img, lat0, lng0, N, R, dx, mLat, mLng, bFrac, bH, cover);
   { // margem de ~1 célula em volta das construções (beiral, muro, erro de alinhamento); não invade a rua
     const src = bFrac.slice(), hh = bH.slice();
     for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++) {
@@ -1146,7 +1281,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   S.camPos = new THREE.Vector3(d * 0.2, zr * 2 + R * 0.9, d * 1.1); S.camTarget = new THREE.Vector3(0, zr * 0.3, 0);
   camera.far = R * 40; controls.minDistance = 5; controls.maxDistance = R * 8; camera.updateProjectionMatrix();
   camera.position.set(d * 0.2, zr * 2 + R * 0.9, d * 1.1); controls.target.set(0, zr * 0.3, 0); controls.update();
-  $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
+  $('info').textContent = `Elevação: ~${S.res.toFixed(0)} m/pixel (dados abertos) · desnível ${zr.toFixed(1)} m · célula ${dx.toFixed(1)} m · construções: ${blds.length}${osm.vida ? ' (Google/Microsoft/OSM)' : ''} (${coverPct.toFixed(0)}% da área, obstáculos) · ruas ${pct(cc[1])}% · áreas verdes ${pct(cc[2])}% · cursos/corpos d'água ${pct(cc[3] + cc[4])}% · demais lotes/terrenos ${pct(cc[0])}%`;
   $('sSlope').textContent = S.avgSlope.toFixed(1) + '%'; $('sStreet').textContent = S.streetSlope > 0 ? S.streetSlope.toFixed(1) + '%' : '–';
 }
 
@@ -1557,6 +1692,14 @@ $('btnGo').onclick = async () => {
         if (skip) osm = { blds: [], roads: [], waters: [], lakes: [], greens: [] }; else loading('Baixando construções, ruas e hidrografia do OpenStreetMap…');
       }
     }
+    loading('Baixando as casas do Google e da Microsoft…');
+    try {
+      const vb = await Promise.race([fetchVida(lat, lng, R), new Promise((_, rj) => setTimeout(() => rj(new Error('tempo esgotado')), 25000))]);
+      if (vb.length > 10) {
+        osm.blds = vb.concat(osm.blds); osm.blds.sort((a, b) => (a.cx * a.cx + a.cy * a.cy) - (b.cx * b.cx + b.cy * b.cy)); osm.blds = osm.blds.slice(0, 25000);
+        osm.vida = vb.length;
+      }
+    } catch (e) { console.warn('Casas Google/Microsoft indisponíveis:', e); }
     loading('Montando o 3D…');
     await new Promise((r) => setTimeout(r, 30));
     buildWorld(lat, lng, R, elev, osm, img);
