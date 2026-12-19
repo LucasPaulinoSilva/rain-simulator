@@ -307,7 +307,7 @@ class Terrain {
 
 const MAXSUB = 14;
 class Sim {
-  constructor(terrain, bH, bFrac, cover, zStreet) {
+  constructor(terrain, bH, bFrac, cover, zStreet, lotsFlow = true) {
     const N = terrain.N, n = N * N, R = terrain.R, dx = terrain.dx;
     this.t = terrain; this.N = N; this.dx = dx; this.R = R;
     this.bH = bH; this.frac = bFrac || bH.map((v) => (v > 0 ? 1 : 0));
@@ -339,7 +339,7 @@ class Sim {
     {
       const cov = this.cover, isC = (k) => this.inside[k] && !this.house[k] && (cov[k] === 1 || cov[k] === 3 || cov[k] === 4);
       let nc = 0, ni = 0; for (let k = 0; k < n; k++) { if (this.inside[k]) ni++; if (isC(k)) nc++; }
-      if (nc >= 0.01 * ni) {
+      if (nc >= 0.01 * ni && !lotsFlow) {
         this.streetOnly = true;
         const q = new Int32Array(n), dist = new Int16Array(n), maxD = Math.ceil(150 / dx); let qh = 0, qt = 0;
         for (let k = 0; k < n; k++) if (isC(k)) { this.tgt[k] = k; q[qt++] = k; }
@@ -384,7 +384,7 @@ class Sim {
     this.roofCells = Uint32Array.from(roof);
     this.nb = [[-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1], [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]];
     this.g = new Float32Array(8);
-    this.vx = new Float32Array(n); this.vz = new Float32Array(n); this.acc = new Float32Array(n);
+    this.vx = new Float32Array(n); this.vz = new Float32Array(n); this.acc = new Float32Array(n); this.hm = new Float32Array(n);
     this.qx = new Float32Array(n); this.qz = new Float32Array(n); this.sc = new Float32Array(n);
     this.block0 = this.block.slice(); this.sink = new Float32Array(n); this.ev = 0;
     this.setHydro({ ks: 0, imp: 0, n: 0.03, drain: 0 });
@@ -440,7 +440,7 @@ class Sim {
     }
     this.active = Uint32Array.from(act); this.ev++;
   }
-  reset() { this.wl.fill(0); this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); }
+  reset() { this.wl.fill(0); this.qx.fill(0); this.qz.fill(0); this.w.fill(0); this.w2.fill(0); this.vx.fill(0); this.vz.fill(0); this.acc.fill(0); this.hm.fill(0); }
   // velocidade (bilinear) no ponto (x,y) do mundo
   vel(x, y, out) {
     const N = this.N, f = (v) => Math.min(Math.max((v + this.R) / this.dx, 0), N - 1.001);
@@ -549,6 +549,7 @@ class Sim {
       }
       for (let k = 0; k < nn; k++) if (!inside[k]) w[k] = 0;
     }
+    { const hm = this.hm; for (let a = 0; a < act.length; a++) { const k = act[a]; if (w[k] > hm[k]) hm[k] = w[k]; } } // lâmina máxima atingida (mapa de alagamento)
     // velocidade no centro da célula (m/s) para os traçadores e a cor da água
     for (let a = 0; a < act.length; a++) {
       const k = act[a], i = k % N, j = (k - i) / N, h = w[k];
@@ -729,6 +730,27 @@ function rampColor(v, stops) {
     }
   }
   return stops[stops.length - 1][1];
+}
+
+// Pontos de alagamento: agrupa as células (fora de casas e de canais/lagos) cuja lâmina máxima passou de `thr` m e ordena pela profundidade.
+function findHotspots(sim, thr = 0.05, maxN = 8) {
+  const N = sim.N, n = N * N, dx = sim.dx, lab = new Int32Array(n), out = [], st = [];
+  for (let k0 = 0; k0 < n; k0++) {
+    if (lab[k0] || !sim.inside[k0] || sim.house[k0] || sim.cover[k0] >= 3 || sim.hm[k0] < thr) continue;
+    const id = out.length + 1; let cnt = 0, sum = 0, mx = 0, km = k0, nStreet = 0; st.length = 0; st.push(k0); lab[k0] = id;
+    while (st.length) {
+      const k = st.pop(), i = k % N, j = (k - i) / N; cnt++; sum += sim.hm[k]; if (sim.cover[k] === 1) nStreet++;
+      if (sim.hm[k] > mx) { mx = sim.hm[k]; km = k; }
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = i + di, jj = j + dj; if ((!di && !dj) || ii < 0 || jj < 0 || ii >= N || jj >= N) continue;
+        const p = jj * N + ii; if (lab[p] || !sim.inside[p] || sim.house[p] || sim.cover[p] >= 3 || sim.hm[p] < thr) continue;
+        lab[p] = id; st.push(p);
+      }
+    }
+    out.push({ k: km, max: mx, mean: sum / cnt, area: cnt * dx * dx, street: nStreet / cnt > 0.5 });
+  }
+  out.sort((a, b) => b.max * Math.sqrt(b.area) - a.max * Math.sqrt(a.area));
+  return out.slice(0, maxN);
 }
 // ===== CORE:END =====
 
@@ -1088,7 +1110,7 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true, bright: 1.2, hour: (() => { const d = new Date(); return d.getHours() + d.getMinutes() / 60; })(), autoDay: true };
+const P = { I: 25, W: 6.94, D: 45, G: 1.3, z0: 0.5, T: 100, ks: 13.2, imp: 40, drain: 0, n: 0.03, real: false, mode: 'map', V: 40, rain: true, flow: true, trail: true, water: true, bld: false, outline: false, roadsOv: false, playing: true, bright: 1.2, hour: (() => { const d = new Date(); return d.getHours() + d.getMinutes() / 60; })(), autoDay: true, hz: true };
 let S = null; // estado do mundo atual
 const MAXP = MOBILE ? 14000 : 40000;
 const WATER = [0.12, 0.42, 0.95];
@@ -1199,7 +1221,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
     }
   }
   const sprof = streetProfile(osm.roads, terrain, N, R, dx);
-  const sim = new Sim(terrain, bH, bFrac, cover, sprof.z);
+  const sim = new Sim(terrain, bH, bFrac, cover, sprof.z, true);
   let covered = 0, tot = 0; for (let k = 0; k < n; k++) if (sim.inside[k]) { tot++; covered += bFrac[k]; }
   const coverPct = tot ? 100 * covered / tot : 0;
   const cc = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) if (sim.inside[k]) cc[cover[k]]++;
@@ -1254,6 +1276,13 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   trg.setAttribute('color', new THREE.BufferAttribute(trc, 4));
   const trail = new THREE.Mesh(trg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
   trail.renderOrder = 0.5; world.add(trail);
+  // mapa de alagamento: lâmina máxima atingida em cada ponto (amarelo → laranja → vermelho)
+  const hzg = new THREE.BufferGeometry();
+  hzg.setAttribute('position', tg.attributes.position); hzg.setIndex(tg.index);
+  hzg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 4), 4));
+  const hz = new THREE.Mesh(hzg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  hz.renderOrder = 2; world.add(hz);
+  const pins = new THREE.Group(); pins.renderOrder = 10; world.add(pins);
   // linhas de fluxo (partículas que seguem a água)
   const tracers = new Tracers(MOBILE ? 2500 : 5000);
   const fg = new THREE.BufferGeometry();
@@ -1306,7 +1335,7 @@ function buildWorld(lat0, lng0, R, elev, osm, img) {
   const arrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, zr + 20, 0), R * 0.18, 0x38bdf8, R * 0.05, R * 0.03);
   world.add(arrow);
 
-  S = { lat0, lng0, R, N, dx, terrain, sim, zr, zmin, H, vf, tmesh, wmesh, wmat, wnorm, trail, tracers, fmesh, fpos, fcol, matCol, matMap, bmesh: null, outline, ovl, blds, img, coverPct, cc, rmesh, ra, rain, arrow, rainVF: vf, base: new Float32Array(n * 3), simT: 0, acc: 0, maxD: 0, area: 0, res: elev.res, elevZ: elev.z, nb: blds.length, frame: 0 };
+  S = { hz, pins, hotspots: [], lat0, lng0, R, N, dx, terrain, sim, zr, zmin, H, vf, tmesh, wmesh, wmat, wnorm, trail, tracers, fmesh, fpos, fcol, matCol, matMap, bmesh: null, outline, ovl, blds, img, coverPct, cc, rmesh, ra, rain, arrow, rainVF: vf, base: new Float32Array(n * 3), simT: 0, acc: 0, maxD: 0, area: 0, res: elev.res, elevZ: elev.z, nb: blds.length, frame: 0 };
   let ssum = 0, sc = 0; for (const a of sim.active) { ssum += sim.slope[a]; sc++; }
   S.avgSlope = sc ? ssum / sc : 0; S.streetSlope = sprof.slope;
   if (!matMap && P.mode === 'map') { P.mode = 'hyp'; $('mode').value = 'hyp'; }
@@ -1370,6 +1399,7 @@ const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t
 function paintWater() {
   const { sim } = S, n = sim.N * sim.N, wc = S.wmesh.geometry.attributes.color.array, tc = S.trail.geometry.attributes.color.array;
   const w = sim.w, vx = sim.vx, vz = sim.vz, acc = sim.acc;
+  const hc = S.hz.geometry.attributes.color.array, hm = sim.hm; S.hz.visible = P.hz;
   let maxD = 0, cnt = 0, maxV = 0, accMax = 0;
   for (let k = 0; k < n; k++) if (acc[k] > accMax) accMax = acc[k];
   for (let k = 0; k < n; k++) {
@@ -1380,9 +1410,14 @@ function paintWater() {
     const r0 = 0.34 + (0.08 - 0.34) * t, g0 = 0.42 + (0.2 - 0.42) * t, b0 = 0.42 + (0.3 - 0.42) * t;
     wc[k * 4] = r0 + (0.43 - r0) * sed; wc[k * 4 + 1] = g0 + (0.31 - g0) * sed; wc[k * 4 + 2] = b0 + (0.2 - b0) * sed;
     wc[k * 4 + 3] = Math.min(0.92, a * 0.85 + 0.12 * sed * a);
+    if (P.hz) {
+      const m = hm[k], cv = sim.cover[k];
+      if (m < 0.03 || cv >= 3 || sim.house[k]) hc[k * 4 + 3] = 0;
+      else { const u = Math.min(1, Math.max(0, (m - 0.03) / 0.37)); hc[k * 4] = 1; hc[k * 4 + 1] = 0.85 - 0.8 * u; hc[k * 4 + 2] = 0.1 * (1 - u); hc[k * 4 + 3] = 0.45 + 0.35 * u; }
+    }
     tc[k * 4 + 3] = accMax > 1e-6 ? smooth(0.02, 0.4, Math.sqrt(acc[k] / accMax)) * 0.55 : 0;
   }
-  S.wmesh.geometry.attributes.color.needsUpdate = true; S.trail.geometry.attributes.color.needsUpdate = true;
+  S.wmesh.geometry.attributes.color.needsUpdate = true; S.trail.geometry.attributes.color.needsUpdate = true; if (P.hz) S.hz.geometry.attributes.color.needsUpdate = true;
   S.wmesh.visible = P.water; S.trail.visible = P.trail; S.fmesh.visible = P.flow;
   S.maxD = maxD; S.area = cnt * S.dx * S.dx; S.maxV = maxV;
 }
@@ -1602,6 +1637,16 @@ autoSoil.tok = 0;
   const sa = document.createElement('div'); sa.className = 'note'; sa.id = 'soilAuto'; sa.style.gridColumn = '1/-1'; sa.textContent = 'Solo automático: será consultado ao escolher o local.'; t.appendChild(sa);
   const n = document.createElement('div'); n.className = 'note'; n.id = 'hydroInfo'; n.style.gridColumn = '1/-1'; t.appendChild(n);
 }
+// Aba Alagamentos
+{
+  const t = tabSection('flood'); t.style.display = 'none';
+  t.innerHTML = `<div class="note" style="grid-column:1/-1">Roda a chuva configurada nas outras abas (intensidade, solo, impermeabilização) por um tempo, sem esperar, e marca onde a água se acumula mais: <b>amarelo</b> até ~10 cm, <b>laranja</b> até ~25 cm, <b>vermelho</b> acima de ~35 cm. Casas, canais e lagos não entram na conta.</div>
+    <div><div class="lbl"><span>Duração da chuva</span></div><select id="hzDur"><option value="30">30 minutos</option><option value="60" selected>1 hora</option><option value="120">2 horas</option><option value="180">3 horas</option></select></div>
+    <button class="primary" id="hzRun">Analisar alagamentos</button>
+    <label class="chk"><input type="checkbox" id="showHz" checked> mapa de alagamento e marcadores</label>
+    <div class="note" id="hzMsg" style="grid-column:1/-1">Ainda não analisado. O mapa também vai se preenchendo durante a simulação normal.</div>
+    <div id="hzList" style="grid-column:1/-1;display:grid;gap:6px"></div>`;
+}
 // Aba Tempo e previsão
 {
   const t = tabSection('real'); t.style.display = 'none';
@@ -1647,7 +1692,7 @@ autoSoil.tok = 0;
   addCtl(t, { key: 'hour', label: 'Hora do dia (início)', min: 0, max: 24, step: 0.25, dec: 2, unit: () => 'h' });
   addCtl(t, { key: 'bright', label: 'Brilho da imagem', min: 0.7, max: 1.8, step: 0.05, dec: 2, unit: () => '×' });
 }
-const tabNames = [['rain', 'Chuva'], ['wind', 'Vento'], ['soil', 'Solo e água'], ['real', 'Tempo e previsão'], ['view', 'Visual']];
+const tabNames = [['rain', 'Chuva'], ['wind', 'Vento'], ['soil', 'Solo e água'], ['flood', 'Alagamentos'], ['real', 'Tempo e previsão'], ['view', 'Visual']];
 for (const [id, name] of tabNames) {
   const b = document.createElement('button'); b.textContent = name; b.dataset.t = id;
   b.onclick = () => {
@@ -1659,6 +1704,56 @@ for (const [id, name] of tabNames) {
 $('tabs').firstChild.classList.add('on');
 
 $('mode').onchange = (e) => { P.mode = e.target.value; if (S) { if (P.mode === 'map' && !S.matMap) { alert('Imagem de satélite indisponível para esta área.'); P.mode = 'hyp'; e.target.value = 'hyp'; } buildBase(); } };
+
+// ---------- pontos de alagamento ----------
+function pinTex(txt, col) {
+  const c = document.createElement('canvas'); c.width = 160; c.height = 64; const g = c.getContext('2d');
+  g.fillStyle = 'rgba(16,21,28,.92)'; g.strokeStyle = col; g.lineWidth = 4; g.beginPath(); g.roundRect(4, 4, 152, 44, 10); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(70, 48); g.lineTo(80, 62); g.lineTo(90, 48); g.fillStyle = col; g.fill();
+  g.fillStyle = '#fff'; g.font = 'bold 26px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 80, 27);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const hzCol = (m) => m >= 0.3 ? '#ef4444' : m >= 0.15 ? '#f59e0b' : '#facc15';
+const hzLvl = (m) => m >= 0.3 ? 'crítico' : m >= 0.15 ? 'alto' : m >= 0.08 ? 'médio' : 'baixo';
+function refreshHotspots() {
+  if (!S) return;
+  S.hotspots = findHotspots(S.sim, 0.05, 8);
+  const sig = S.hotspots.map((h) => h.k + ':' + Math.round(h.max * 100)).join(); if (sig === S.hzSig) return; S.hzSig = sig;
+  const pins = S.pins; while (pins.children.length) { const o = pins.children.pop(); o.material.map.dispose(); o.material.dispose(); }
+  const pos = S.tmesh.geometry.attributes.position.array, list = $('hzList'); list.innerHTML = '';
+  S.hotspots.forEach((h, i) => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: pinTex((i + 1) + ' · ' + Math.round(h.max * 100) + ' cm', hzCol(h.max)), depthTest: false, transparent: true }));
+    const sz = S.R * 0.16; sp.scale.set(sz, sz * 0.4, 1); sp.center.set(0.5, 0);
+    sp.position.set(pos[h.k * 3], pos[h.k * 3 + 1] + 2, pos[h.k * 3 + 2]); sp.renderOrder = 10; sp.visible = P.hz; pins.add(sp);
+    h.pos = sp.position.clone();
+    const b = document.createElement('button'); b.style.cssText = 'text-align:left;display:flex;gap:10px;align-items:center;min-height:44px;padding:6px 10px';
+    b.innerHTML = `<span style="flex:0 0 22px;height:22px;border-radius:50%;background:${hzCol(h.max)};color:#10151c;font-weight:700;display:grid;place-items:center;font-size:12px">${i + 1}</span><span style="flex:1;font-size:13px">${h.street ? 'Rua' : 'Terreno baixo / lote'} · <b>${hzLvl(h.max)}</b><br><span class="small">máx. ${(h.max * 100).toFixed(0)} cm · média ${(h.mean * 100).toFixed(0)} cm · ~${Math.round(h.area)} m²</span></span>`;
+    b.onclick = () => { const o = camera.position.clone().sub(controls.target); controls.target.copy(h.pos); camera.position.copy(h.pos).add(o); controls.update(); $('panel').classList.add('hidden'); };
+    list.appendChild(b);
+  });
+  if (!S.hotspots.length) list.innerHTML = '<div class="note">Nenhum ponto passou de 5 cm de lâmina com essa chuva.</div>';
+}
+let hzTok = 0;
+async function analyzeFlood() {
+  if (!S) return; const tok = ++hzTok, dur = +$('hzDur').value * 60, sim = S.sim, msg = $('hzMsg'), btn = $('hzRun');
+  if (P.I <= 0) { msg.textContent = 'Defina uma intensidade de chuva maior que zero na aba Chuva.'; return; }
+  P.playing = false; $('btnPlay').textContent = 'Continuar'; btn.disabled = true;
+  sim.reset(); sim.setHydro({ ks: P.ks, imp: P.imp, n: P.n, drain: P.drain }); S.simT = 0; S.acc = 0;
+  const dts = 6; let t = 0;
+  while (t < dur && tok === hzTok) {
+    const t0 = performance.now();
+    while (t < dur && performance.now() - t0 < 30) { sim.step(dts, P.I); t += dts; }
+    msg.textContent = `Simulando ${Math.round(t / 60)} de ${Math.round(dur / 60)} min de chuva (${P.I} mm/h)…`;
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  btn.disabled = false; if (tok !== hzTok) return;
+  S.simT = t; S.acc = P.I * t / 3600; P.hz = true; $('showHz').checked = true;
+  paintWater(); S.hzSig = ''; refreshHotspots();
+  msg.textContent = `Análise de ${Math.round(dur / 60)} min com ${P.I} mm/h concluída. A simulação está pausada mostrando o resultado; toque em Continuar para seguir.`;
+}
+$('hzRun').onclick = () => analyzeFlood().catch((e) => { $('hzRun').disabled = false; $('hzMsg').textContent = 'Erro: ' + e.message; });
+$('showHz').onchange = (e) => { P.hz = e.target.checked; if (S) S.pins.children.forEach((c) => { c.visible = P.hz; }); };
+let hzLast = 0;
 $('showWater').onchange = (e) => { P.water = e.target.checked; };
 $('autoDay').onchange = (e) => { P.autoDay = e.target.checked; };
 $('showRain').onchange = (e) => { P.rain = e.target.checked; applyView(); };
@@ -1888,6 +1983,7 @@ function tick() {
     { const ns = MOBILE ? 1 : 2; for (let s = 0; s < ns; s++) S.sim.step(dtSim / ns, P.I); }
     if (P.flow) { S.tracers.update(dt, dtSim, S.sim, S.terrain); S.fpos.needsUpdate = true; S.fcol.needsUpdate = true; }
     S.simT += dtSim; S.acc += P.I * dtSim / 3600;
+    if (P.hz && performance.now() - hzLast > 3000) { hzLast = performance.now(); refreshHotspots(); }
     if (P.real && S.real) {
       S.clock += dtSim;
       if (S.clock >= S.real.span - 1) { S.clock = S.real.span - 1; P.playing = false; $('btnPlay').textContent = 'Continuar'; }
