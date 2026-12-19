@@ -1497,6 +1497,56 @@ function tabSection(id) { const d = document.createElement('div'); d.className =
   selectEl(t, 'Rugosidade do terreno (Davenport–Wieringa)', Z0S, () => Z0S.findIndex((z) => z[1] === P.z0), (i) => { P.z0 = Z0S[i][1]; });
   const n = document.createElement('div'); n.className = 'note'; n.id = 'windInfo'; n.style.gridColumn = '1/-1'; t.appendChild(n);
 }
+
+// ---------- solo automático (SoilGrids/ISRIC, 250 m): areia, silte e argila de 0–30 cm → classe USDA → Ksat (Rawls 1983) ----------
+function usdaClass(sand, silt, clay) {
+  if (silt + 1.5 * clay < 15) return 'Areia';
+  if (silt + 1.5 * clay >= 15 && silt + 2 * clay < 30) return 'Areia franca';
+  if ((clay >= 7 && clay < 20 && sand > 52 && silt + 2 * clay >= 30) || (clay < 7 && silt < 50 && silt + 2 * clay >= 30)) return 'Franco-arenoso';
+  if (clay >= 7 && clay < 27 && silt >= 28 && silt < 50 && sand <= 52) return 'Franco (loam)';
+  if ((silt >= 50 && clay >= 12 && clay < 27) || (silt >= 50 && clay < 12)) return 'Franco-siltoso';
+  if (clay >= 20 && clay < 35 && silt < 28 && sand > 45) return 'Franco-argilo-arenoso';
+  if (clay >= 27 && clay < 40 && sand > 20 && sand <= 45) return 'Franco-argiloso';
+  if (clay >= 27 && clay < 40 && sand <= 20) return 'Franco-argilo-siltoso';
+  if (clay >= 35 && sand > 45) return 'Argila arenosa';
+  if (clay >= 40 && silt >= 40) return 'Argila siltosa';
+  if (clay >= 40) return 'Argila';
+  return 'Franco (loam)';
+}
+async function soilAt(lat, lng) {
+  const u = `https://rest.isric.org/soilgrids/v2.0/properties/query?lon=${lng.toFixed(5)}&lat=${lat.toFixed(5)}&property=clay&property=sand&property=silt&depth=0-5cm&depth=5-15cm&depth=15-30cm&value=mean`;
+  const r = await fetch(u); if (r.status === 429) throw new Error('limite'); if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json(), out = {}, W = [5, 10, 15];
+  for (const l of j.properties.layers) {
+    let a = 0, w = 0; l.depths.forEach((d, i) => { const v = d.values.mean; if (v != null) { a += v * W[i]; w += W[i]; } });
+    if (!w) return null; out[l.name] = a / w / 10; // g/kg → %
+  }
+  return out;
+}
+async function autoSoil(lat, lng, tok) {
+  const key = 'soil1:' + lat.toFixed(2) + ',' + lng.toFixed(2), info = $('soilAuto');
+  const say = (t) => { if (info) info.textContent = t; };
+  let res = null; try { res = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+  if (!res) {
+    const { mLat, mLng } = metersPerDeg(lat), rings = [0, 3000, 8000, 15000], dirs = [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]];
+    let calls = 0;
+    outer: for (const rad of rings) for (const [dn, de] of (rad === 0 ? [[0, 0]] : dirs.slice(1))) {
+      if (tok !== autoSoil.tok) return;
+      if (calls && calls % 5 === 0) { say('Solo automático: aguardando o limite de consultas do servidor…'); await new Promise((r) => setTimeout(r, 62000)); }
+      say('Solo automático: consultando o SoilGrids…'); calls++;
+      try { const v = await soilAt(lat + dn * rad / mLat, lng + de * rad / mLng); if (v) { res = { ...v, km: rad / 1000 }; break outer; } }
+      catch (e) { if (e.message === 'limite') { await new Promise((r) => setTimeout(r, 62000)); } else { say('Solo automático indisponível agora (' + e.message + '); mantendo o solo escolhido.'); return; } }
+    }
+    if (res) try { localStorage.setItem(key, JSON.stringify(res)); } catch (e) {}
+  }
+  if (tok !== autoSoil.tok) return;
+  if (!res) { say('Solo automático: sem dado do SoilGrids nesta região; mantendo o solo escolhido.'); return; }
+  const cls = usdaClass(res.sand, res.silt, res.clay), item = SOILS.find((x) => x[0] === cls);
+  P.ks = item[1]; const sel = $('tab-soil')?.querySelector('select'); if (sel) sel.value = SOILS.indexOf(item);
+  for (const c of CT) c.refresh(); applyView(); infoUpdate();
+  say(`Solo automático (SoilGrids, 0–30 cm): ${res.clay.toFixed(0)}% argila, ${res.silt.toFixed(0)}% silte, ${res.sand.toFixed(0)}% areia → ${cls} (${item[1]} mm/h)` + (res.km ? ` · dado de um ponto a ~${res.km} km, porque a área urbana não tem medição` : '') + '. Estimativa regional de 250 m.');
+}
+autoSoil.tok = 0;
 // Aba Solo e água
 {
   const t = tabSection('soil'); t.style.display = 'none';
@@ -1504,6 +1554,7 @@ function tabSection(id) { const d = document.createElement('div'); d.className =
   addCtl(t, { key: 'imp', label: 'Impermeabilização dos lotes (pátios, calçadas)', min: 0, max: 100, step: 1, dec: 0, unit: () => '%' });
   addCtl(t, { key: 'drain', label: 'Bueiros / galerias nas ruas (remoção)', min: 0, max: 100, step: 1, dec: 0, unit: () => 'mm/h' });
   selectEl(t, 'Rugosidade dos lotes (Manning n)', MANN.map((m) => [`${m[0]} – n=${m[1]}`, m[1]]), () => MANN.findIndex((x) => x[1] === P.n), (i) => { P.n = MANN[i][1]; });
+  const sa = document.createElement('div'); sa.className = 'note'; sa.id = 'soilAuto'; sa.style.gridColumn = '1/-1'; sa.textContent = 'Solo automático: será consultado ao escolher o local.'; t.appendChild(sa);
   const n = document.createElement('div'); n.className = 'note'; n.id = 'hydroInfo'; n.style.gridColumn = '1/-1'; t.appendChild(n);
 }
 // Aba Tempo e previsão
@@ -1705,6 +1756,7 @@ $('btnGo').onclick = async () => {
     buildWorld(lat, lng, R, elev, osm, img);
     P.playing = true; $('btnPlay').textContent = '⏸ Pausar';
     show('view3d'); resize(); $('loading').classList.add('hidden');
+    autoSoil(lat, lng, ++autoSoil.tok).catch((e) => console.warn('solo', e));
     if (!osm.blds.length) $('info').textContent += ' · nenhum prédio encontrado/carregado neste raio';
   } catch (e) {
     console.error(e); loading('Erro: ' + e.message + '. Verifique a conexão e tente de novo.', true);
